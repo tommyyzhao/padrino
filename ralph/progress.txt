@@ -1350,6 +1350,18 @@ Started: Wed Jun 10 00:26:47 PDT 2026
 
 - Disconnect grace + silent AI takeover (US-150): a dropped human gets a short reconnect grace window; on expiry a curated AI silently takes the seat so the game continues, invisibly in anonymous mode. TWO modules, no schema change, no new deps. (1) PURE `core/disconnect.py` (data-in/data-out with an INJECTED `now` — never reads a clock): `SeatPresence{public_player_id, connected, disconnected_at}` + `is_within_grace(presence, *, now, grace_seconds)` (connected -> always within; disconnected within window -> reconnectable; a disconnected seat with NO drop instant treated as just-dropped) + `seats_past_grace(presences, *, now, grace_seconds) -> [seat_id]` (the disconnected seats whose window expired, in input order — a reconnect BEFORE expiry flips `connected=True` so the seat is never listed: "reconnect returns the seat") + `project_presence_for_viewer(presences, *, viewer_seat_id, identity_mode) -> [{seat_id, connected}]` (the IDENTITY-BLIND presence frame: in ANONYMOUS mode — the fail-closed default via `observation_privacy.is_anonymous`, so None coerces anonymous — it carries ONLY the viewer's OWN seat; other seats' presence/reconnecting state is NEVER exposed because an AI never disconnects, so any per-seat presence signal would out a human; TRANSPARENT may show all; each entry is `{seat_id, connected}` ONLY — never a drop timestamp or human/AI marker). `core/disconnect.py` imports `datetime` for pure grace ARITHMETIC (timedelta only) — add it to `tests/core/test_purity.py::ALLOWED_FORBIDDEN_IMPORTS` ("disconnect.py": frozenset({"datetime"})) EXACTLY like `scheduling/__init__.py`; the `test_allowed_datetime_modules_make_no_wallclock_calls` guard then enforces no `.now()/.utcnow()/.today()` (the module uses `value.replace(tzinfo=UTC)` for the SQLite-naive coercion — `replace` is not a wall-clock attr). (2) IMPURE `runner/disconnect_takeover.py::take_over_seat(*, mux, event_log, state, seat_id, replacement_adapter, replacement_agent_build_ref, reason="disconnect_grace_expired") -> TakeoverResult{event, replaced_adapter}`: REUSES US-139's `SeatMultiplexAdapter.swap_seat(seat, adapter)` (rebinds the dispatch table between ticks, returns the replaced human adapter, KeyError on an unknown seat — a takeover replaces an existing occupant) + US-122's `SeatTakenOver` event appended to the hash-chained `EventLog` with `day`/`phase` read from `state.current_phase` (pure logical values via `core.observations.format_phase_id` — NO wall clock/random in the payload). The takeover is REVEAL-ONLY: `SeatTakenOver` is SYSTEM-visibility so it NEVER lands on a PUBLIC/live frame (no mid-game leak); it surfaces only at the endgame reveal where `reducer.compute_seat_provenance(typed_events)` derives HUMAN_THEN_AI for the seat (requires the seat marked seat_kind=HUMAN in RolesAssigned, i.e. the US-149 launch handoff). New setting `padrino_human_reconnect_grace_seconds: float = 90.0` (wall-clock value consumed only in the impure runner; the pure decision reads it as plain data). Test `tests/runner/test_disconnect_takeover.py` (12): pure grace decisions (connected always within, recent-within/old-past, seats_past_grace lists only expired, reconnect-returns-seat, naive-timestamp coercion); identity-blind projection (anonymous shows only viewer's own seat, None fails closed, other-seat reconnecting never exposed, transparent shows all); runner orchestration reuses the US-139 `_TakeoverMux` + `_FakeClock` + `make_town_win_script`: a HUMAN seat is taken over mid-DAY_1_VOTE (swap on the real mux, `seats_past_grace` decides), the game still reaches TOWN, no PUBLIC frame carries SeatTakenOver, the committed log (incl. the appended SeatTakenOver) replays bit-for-bit, and `take_over_seat` on a hand-built HUMAN-marked RolesAssigned+state yields a SYSTEM-visibility pure-data event + HUMAN_THEN_AI provenance + KeyError on an unknown seat.
 
+- mafia2video (src/padrino/mafia2video/, optional extra `video`): game -> noir documentary. ONE clock:
+  `timeline.layout` is pure (clip durations come in as data) and every audio/visual consumer reads
+  `timeline.json` only; the stage is `window.renderAt(t)`, a pure function of t (seeded grain, no CSS
+  animation), so parallel Chromium pages render contiguous ranges byte-identically (~30 fps 1080p, 6
+  workers). Honesty: mechanics only from engine events (skeleton), player lines must be exact substrings
+  (`director.locate`, typography-tolerant only) placed between the skeleton beats bracketing their seq,
+  narration fact-checked by a second model (repairs <=2). Gemini TTS: the structured AUDIO PROFILE /
+  DIRECTOR'S NOTES / TRANSCRIPT prompt; a bracket style prefix is read aloud. Length + ASR leak guard
+  re-rolls leaked takes; an ASR failure must be "unverified", never pass. One TTS model per film (same
+  voice name = different timbre across models); pass `--tts-model`, the default chain can switch models (open). Deliver with `-tune grain` ~10 Mbps (CRF on film grain
+  balloons to 24 Mbps). numpy<2.5: its stubs use 3.12 `type` syntax and break mypy's py311 target.
+
 ---
 
 ## 2026-06-24T20:26 PDT - US-266
@@ -7664,3 +7676,17 @@ HANDOFF GATES: green on ralph/padrino-v9 (backend 2115 / frontend e2e 20); tree 
   integration bugs unit tests and golden hashes miss. (2) Every real-model failure was silent
   into a plausible game. (3) SQLite tests hid a production Postgres race. (4) A gateway in the
   path can rewrite prompts; benchmark traffic must opt out and the proxy config is part of the run.
+
+## 2026-11-17 PST - mafia2video (feat/mafia2video, no story ids)
+- New package + `padrino mafia2video` CLI + docs/mafia2video.md; tests/mafia2video (28). Commits
+  4f1b74d, 722ec9e, 73e8408, a8ad70d. Branch not pushed or merged (user call).
+- First film: b004-g01-a1 "Three Nights, No Bodies", 7:57, -14 LUFS. Archive: blog-memory video/.
+  Iterated r1 to r4 on a full-film Gemini critique (7.5/10 at r2).
+- Learnings: (1) TTS reads stage directions aloud, and an ASR check that silently returns None passes
+  everything; verification failure has to be its own state. (2) The fact-checker caught 6 narrator
+  overreaches the director wrote confidently. (3) Free-tier quotas (10 TTS/day/model/key) shape the
+  pipeline: cache by content hash, rotate keys, one TTS model per film.
+- Open defect: without `--tts-model`, make_film passes the three-model chain and synthesize falls
+  through to the next model when a quota runs out, so a film can mix timbres. The final film is clean
+  (57/57 clips gemini-3.8-flash-tts). Fix: pin one model per film; on quota exhaustion stop and resume
+  after the reset (the clip cache makes that cheap) instead of falling back.

@@ -1,8 +1,8 @@
 # mafia2video: a recorded game as a noir documentary
 
 `padrino mafia2video` turns one COMPLETED game into a narrated, 1940s film-noir style
-documentary (1080p30 H.264 + AAC). Nothing game-specific is hard-coded: a new game, a new
-ruleset or a new model only needs data.
+documentary (1080p30 H.264 + AAC). A new game on the same ruleset, or a new model, needs data
+only. The role labels in `director.py` are mini7_v1-specific, so a new ruleset is untested.
 
 ```bash
 uv sync --extra video
@@ -60,8 +60,10 @@ from `spare_voices`. Logos are lobehub icons (MIT) under `assets/logos/`.
 
 ## Voices, score and sound
 
-- **Voices.** Gemini TTS, one model per film (`--tts-model`, default `gemini-3.8-flash-tts`):
-  the same prebuilt voice sounds like a different person on another TTS model. The prompt is
+- **Voices.** Gemini TTS, one model per film. Always pass `--tts-model` (the final film used
+  `gemini-3.8-flash-tts`). Without it, clips fall back across three models when a model's daily
+  quota runs out, which mixes timbres. The same prebuilt voice has a different timbre on another
+  TTS model. The prompt is
   structured (audio profile, director's notes, transcript); 3.8 reads a bracketed style
   prefix aloud, and even the structured profile leaks into roughly 1 in 20 takes. Every take
   is length-checked and transcribed back; a leaked take is never kept (re-rolled up to 5
@@ -78,8 +80,8 @@ from `spare_voices`. Logos are lobehub icons (MIT) under `assets/logos/`.
 `stage/index.html` exposes `window.renderAt(t)`. Every pixel is a pure function of the
 timeline and `t`: seeded grain, no wall clock, no CSS animation. Several Chromium pages render
 contiguous ranges in parallel, and the output is byte-identical whatever the order. That gives
-about 19 fps at 1080p with 6 workers on an Apple-silicon laptop, so a 7-minute film takes about
-11 minutes. `--preview` renders at half resolution.
+about 30 fps at 1080p with 6 workers on an Apple-silicon laptop, so an 8-minute film takes about
+8 minutes. `--preview` renders at half resolution.
 
 ## Costs
 
