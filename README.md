@@ -106,6 +106,8 @@ PADRINO_PUBLIC_LEADERBOARD_ANONYMOUS=true PADRINO_CORS_ALLOW_ORIGINS=http://loca
 
 The command prints a watch URL (`http://localhost:5173/watch/<game-id>?tail=1&narrated=1`) as soon as the game is live. For spoken narration set `PADRINO_TTS_PROVIDER` to `say` (macOS), `gcp`, or `elevenlabs` on the API process; the speech endpoint answers only to loopback clients.
 
+**Turn a finished game into a film.** `padrino mafia2video <game-id-or-seed>` writes a narrated film-noir documentary of any completed game: an LLM director picks verbatim lines and writes the narration, a second model fact-checks it against the event log, each model speaks in its own voice, and the votes, nights and reveals are drawn from the engine's events. See [docs/mafia2video.md](docs/mafia2video.md).
+
 ### 4. Tests and quality gates
 
 ```bash

@@ -326,6 +326,71 @@ def showcase(
         raise typer.Exit(code=1) from None
 
 
+@app.command("mafia2video")
+def mafia2video(
+    game: str = typer.Argument(..., help="COMPLETED game UUID or game_seed."),
+    db_url: str = typer.Option(
+        "sqlite+aiosqlite:///./padrino-showcase.db", "--db-url", help="Game database URL."
+    ),
+    work_dir: Path | None = typer.Option(
+        None, "--work-dir", help="Cache + artifacts directory (default ./mafia2video/<game>)."
+    ),
+    out: Path | None = typer.Option(None, "--out", help="Final MP4 path."),
+    base_url: str = typer.Option(
+        "http://127.0.0.1:4000/v1",
+        "--base-url",
+        envvar="PADRINO_GATEWAY_BASE_URL",
+        help="OpenAI-compatible gateway for the director.",
+    ),
+    key_ref: str = typer.Option(
+        "env:PADRINO_GATEWAY_API_KEY",
+        "--key-ref",
+        envvar="PADRINO_GATEWAY_KEY_REF",
+        help="Gateway credential reference (env:VAR or file:/path).",
+    ),
+    tts_key_ref: str = typer.Option(
+        "env:PADRINO_TTS_GEMINI_API_KEYS",
+        "--tts-key-ref",
+        help="Gemini API key(s) for voices and score, comma-separated (env:VAR or file:/path).",
+    ),
+    tts_model: str | None = typer.Option(
+        None, "--tts-model", help="Gemini TTS model for every voice (default: best available)."
+    ),
+    director: str = typer.Option("cc/claude-opus-5-5", "--director", help="Director model slug."),
+    checker: str = typer.Option(
+        "cx/gpt-6-luna", "--checker", help="Fact-check model slug; 'none' disables."
+    ),
+    notes: Path | None = typer.Option(None, "--notes", help="Editor's notes for the director."),
+    workers: int = typer.Option(5, "--workers", help="Parallel render browsers."),
+    preview: bool = typer.Option(False, "--preview", help="Render at half resolution."),
+    stop_after: str | None = typer.Option(
+        None, "--stop-after", help="Stop after: script, timeline or audio."
+    ),
+) -> None:
+    """Turn a recorded game into a narrated film-noir documentary (needs the video extra)."""
+    from padrino.mafia2video.pipeline import make_film
+
+    path = asyncio.run(
+        make_film(
+            db_url=db_url,
+            game=game,
+            work_dir=work_dir or Path("mafia2video") / game,
+            out=out,
+            director_model=director,
+            checker_model=None if checker.lower() == "none" else checker,
+            base_url=base_url,
+            key_ref=key_ref,
+            tts_key_ref=tts_key_ref,
+            tts_models=(tts_model,) if tts_model else None,
+            notes=notes.read_text("utf-8") if notes else "",
+            workers=workers,
+            scale=0.5 if preview else 1.0,
+            stop_after=stop_after,
+        )
+    )
+    typer.echo(str(path))
+
+
 @app.command("demo-gauntlet")
 def demo_gauntlet(
     seed: str = typer.Option("demo-seed-001", "--seed", help="Gauntlet seed."),

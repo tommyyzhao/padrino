@@ -53,6 +53,11 @@ dev = [
     "psycopg[binary]>=3.2",
     "types-PyYAML>=6.0",
 ]
+video = [
+    "numpy>=2.0,<2.5",  # 2.5 stubs use 3.12-only syntax; mypy targets 3.11
+    "playwright>=1.50",
+    "websockets>=13",
+]
 
 [project.urls]
 Homepage = "https://github.com/tommyyzhao/padrino"
@@ -73,6 +78,9 @@ packages = ["src/padrino"]
 artifacts = [
     "src/padrino/llm/prompts/**/*.md",
     "src/padrino/assets/sprites/**/*.svg",
+    "src/padrino/mafia2video/models.yaml",
+    "src/padrino/mafia2video/assets/**/*",
+    "src/padrino/mafia2video/stage/**/*",
 ]
 
 [tool.ruff]
