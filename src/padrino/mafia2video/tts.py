@@ -55,6 +55,11 @@ EXPECT_S_PER_WORD = 0.42
 EXPECT_BASE_S = 0.4
 LEAK_RATIO = 1.6
 MAX_QA_RETRIES = 2
+# A take that runs far too long or adds words is the model reading the prompt (or [sigh]-style
+# stage directions) aloud. It is never accepted: re-roll up to LEAK_RETRIES times, else the clip
+# is left missing.
+LEAK_FLAGS = frozenset({"too_long", "extra_words"})
+LEAK_RETRIES = 4
 KEEP_S = 0.06
 
 
@@ -643,8 +648,9 @@ def synthesize(
     def new_clip(spec: ClipSpec) -> tuple[Samples, dict[str, Any]]:
         best: tuple[float, Samples, dict[str, Any]] | None = None
         errors: list[str] = []
-        attempt = 0
-        for attempt in range(1, retries + 2):
+        attempt, budget, last_flags = 0, retries + 1, []
+        while attempt < budget:
+            attempt += 1
             got: tuple[str, Samples] | None = None
             for model in chain:
                 try:
@@ -653,14 +659,16 @@ def synthesize(
                 except (Exhausted, Rejected, TTSError) as e:
                     errors.append(f"{model}: {type(e).__name__} {e}")
             if got is None:
-                if best is not None:
-                    break
-                raise TTSError(f"clip {spec.id}: every model failed ({'; '.join(errors)[:400]})")
+                break
             model, raw = got
             final = _finish(raw)
             dur = len(final) / TTS_SR
             w, ins = listen_wer(final, spec.text)
-            flags = assess(dur, spec.text, w, ins, _cut_off(raw))
+            flags = last_flags = assess(dur, spec.text, w, ins, _cut_off(raw))
+            leaky = bool(LEAK_FLAGS & set(flags))
+            if leaky:
+                budget = max(budget, LEAK_RETRIES + 1)
+                continue  # never kept, whatever its score
             qa_state = "skipped" if not qa or gem is None else ("unverified" if w is None else "ok")
             if flags:
                 qa_state = "flagged"
@@ -673,7 +681,9 @@ def synthesize(
                 best = (sc, final, meta)
             if not flags:
                 break
-        assert best is not None
+        if best is None:
+            why = f"every take leaked ({last_flags})" if last_flags else "every model failed"
+            raise TTSError(f"clip {spec.id}: {why} {'; '.join(errors)[:300]}".strip())
         best[2]["attempts"] = attempt
         return best[1], best[2]
 

@@ -100,9 +100,9 @@
     const lg = S.logo[c.seat];
     const lsz = 104;
     if (!dead && glow > 0.01) { const gg = ctx.createRadialGradient(110, 78, 5, 110, 78, 95); gg.addColorStop(0, S.hex(c.color, 0.25 + glow * 0.35)); gg.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = gg; ctx.fillRect(0, 0, 220, 156); }
-    ctx.globalAlpha = dead ? 0.75 : 1;
+    const ga0 = ctx.globalAlpha; ctx.globalAlpha = ga0 * (dead ? 0.75 : 1);
     ctx.drawImage(dead ? lg.gray : lg.color, 110 - lsz / 2, 78 - lsz / 2 - 2, lsz, lsz);
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = ga0;
     if (dead) { ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(0, 0, 220, 156); }
     ctx.restore();
     ctx.strokeStyle = '#15140f'; ctx.lineWidth = 2; S.rr(ctx, 20, 102, 220, 156, 2); ctx.stroke();
@@ -157,7 +157,7 @@
       ctx.strokeStyle = mafia ? S.BLOOD : '#b8b6ac'; ctx.lineWidth = 3; S.rr(ctx, 8, 8, W - 16, H - 16, 4); ctx.stroke();
       // model name big, role under it: the audience must connect model and role at a glance
       ctx.fillStyle = mafia ? '#e08a96' : '#a8a69c'; ctx.font = S.font(15, S.F.courier, 'bold'); S.spaced(ctx, `${c.seat} · ${c.lab.toUpperCase()}`, W / 2, 34, 2, 'center');
-      const nm = c.model_name.toUpperCase(), nf = S.fit(ctx, nm, S.F.bebas, '', W - 28, 74, 46, 26, 1.0, 2);
+      const nm = c.model_name.toUpperCase(), nf = S.fit(ctx, nm, S.F.bebas, '', W - 52, 74, 46, 24, 1.0, 2);
       ctx.font = S.font(nf.px, S.F.bebas); ctx.fillStyle = '#f1efe6';
       const ny0 = 62 + nf.px * 0.78 - (nf.lines.length - 1) * 0 ;
       nf.lines.forEach((ln, i) => S.spaced(ctx, ln, W / 2, ny0 + i * nf.px * nf.lh, 2, 'center'));
@@ -176,7 +176,7 @@
       ctx.drawImage(getPhotoBg(), 0, 0, W - 28, 80);
       const lg = S.logo[c.seat];
       if (!dead && glow > 0.01) { const gg = ctx.createRadialGradient((W - 28) / 2, 40, 4, (W - 28) / 2, 40, 80); gg.addColorStop(0, S.hex(c.color, 0.25 + glow * 0.35)); gg.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = gg; ctx.fillRect(0, 0, W, 80); }
-      ctx.globalAlpha = dead ? 0.7 : 1; ctx.drawImage(dead ? lg.gray : lg.color, (W - 28) / 2 - 33, 7, 66, 66); ctx.globalAlpha = 1;
+      const gb = ctx.globalAlpha; ctx.globalAlpha = gb * (dead ? 0.7 : 1); ctx.drawImage(dead ? lg.gray : lg.color, (W - 28) / 2 - 33, 7, 66, 66); ctx.globalAlpha = gb;
       if (dead) { ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(0, 0, W, 80); }
       ctx.restore();
       ctx.strokeStyle = '#15140f'; ctx.lineWidth = 1.5; S.rr(ctx, 14, 54, W - 28, 80, 2); ctx.stroke();

@@ -8,6 +8,7 @@ clip wavs beside it and the music library, so re-mixing is cheap and determinist
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -30,7 +31,7 @@ TAIL_S = 2.5
 # One-shot levels (linear, relative to a peak-0.8 render). Voices sit around -23 dBFS RMS.
 SFX_GAIN = {
     "vote": 0.22, "tally": 0.30, "protect": 0.22, "investigate": 0.26, "kill": 0.40,
-    "save": 0.28, "death": 0.38, "finding": 0.22, "stamp": 0.27, "flip": 0.20,
+    "save": 0.28, "death": 0.38, "finding": 0.17, "stamp": 0.27, "flip": 0.20,
     "verdict": 0.36, "title": 0.30, "cast_in": 0.22,
 }  # fmt: skip
 BED_GAIN = {"rain": 0.08, "room": 0.05, "crackle": 0.03}
@@ -67,12 +68,16 @@ def process_voice(x: F, channel: str) -> F:
     if channel == "mafia":  # backroom: band-limited, slightly nasal, small dead room
         y = sfx.filt(x, 220, 3600, 3)
         y = np.tanh(y * 1.8) / 1.8
-        return np.asarray(sfx.reverb(y, rng, 0.28, 0.10, 3000))
+        return (
+            np.asarray(sfx.reverb(y, rng, 0.28, 0.10, 3000)) * 1.78
+        )  # +2 dB: band-limiting costs level
     if channel == "thought":  # inner monologue: soft, darker, echoing
         y = sfx.filt(x, 120, 6500, 2) * 0.8
         wet = np.asarray(sfx.reverb(_echo(y, ((0.19, 0.38), (0.41, 0.2))), rng, 1.0, 0.3, 4500))
-        return wet * 0.9
-    return np.asarray(sfx.reverb(sfx.filt(x, 80, 12000, 2), rng, 0.45, 0.14, 6000))  # public
+        return wet * 1.15
+    return (
+        np.asarray(sfx.reverb(sfx.filt(x, 80, 12000, 2), rng, 0.45, 0.14, 6000)) * 1.19
+    )  # +1.5 dB
 
 
 def render_voice(clips: Sequence[Clip], base: Path, n: int) -> Samples:
@@ -104,7 +109,7 @@ def _xfade_curves(n: int) -> tuple[F, F]:
     return np.sin(p), np.cos(p)  # equal power
 
 
-def fill_loop(cue: Samples, n: int, start: int = 0, xf: float = 1.5) -> Samples:
+def fill_loop(cue: Samples, n: int, start: int = 0, xf: float = 3.0) -> Samples:
     """``n`` samples of ``cue`` looped with an equal-power crossfade on every repeat."""
     x = np.concatenate([cue[start:], cue[:start]]) if start else cue
     xs = min(int(xf * SR), len(x) // 4)
@@ -181,7 +186,7 @@ def render_music(
 def duck_curve(
     voice: Samples,
     n: int,
-    depth_db: float = -14.0,
+    depth_db: float = -16.0,
     attack_ms: float = 80.0,
     release_ms: float = 600.0,
     lookahead_ms: float = 100.0,
@@ -303,7 +308,7 @@ def mix(
     *,
     music_dir: Path | None = None,
     stems: bool = False,
-    duck_db: float = -14.0,
+    duck_db: float = -16.0,
     library: dict[str, Path] | None = None,
 ) -> Path:
     """Mix a timeline into ``out_wav`` (-14 LUFS, -1 dBTP, 48 kHz stereo 24-bit)."""
@@ -323,10 +328,15 @@ def mix(
     if stems:
         for name, arr in (("voice", voice), ("music", music), ("sfx", fx + beds)):
             write_wav(out_wav.parent / f"{name}.wav", arr, SR, 24)
-    pre = out_wav.with_suffix(".pre.wav")
+    pre = out_wav.with_name(
+        f"{out_wav.stem}.{os.getpid()}.pre.wav"
+    )  # unique: parallel mixes must not collide
     write_wav(pre, np.clip(full, -4.0, 4.0) * 0.5, SR, 24)  # headroom; loudnorm restores level
-    stats = master(pre, out_wav)
-    pre.unlink()
+    try:
+        stats = master(pre, out_wav.with_name(f".{out_wav.name}.{os.getpid()}.tmp.wav"))
+    finally:
+        pre.unlink(missing_ok=True)
+    out_wav.with_name(f".{out_wav.name}.{os.getpid()}.tmp.wav").replace(out_wav)  # atomic publish
     (out_wav.parent / f"{out_wav.stem}.mix.json").write_text(
         json.dumps({"premaster": stats, "target_lufs": TARGET_LUFS, "tp": TRUE_PEAK}, indent=1)
     )

@@ -53,11 +53,15 @@ def _git_head() -> str:
 
 
 def mux(video: Path, audio: Path, out: Path) -> Path:
+    """Delivery encode: film-grain tuned H.264 at ~10 Mbps (grain is incompressible at CRF)."""
     subprocess.run(
         [
             "ffmpeg", "-v", "error", "-y", "-i", str(video), "-i", str(audio),
-            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k",
-            "-movflags", "+faststart", "-shortest", str(out),
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "libx264", "-preset", "slow", "-tune", "grain", "-b:v", "10M",
+            "-maxrate", "14M", "-bufsize", "20M", "-pix_fmt", "yuv420p",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", "-shortest", str(out),
         ],
         check=True,
     )  # fmt: skip

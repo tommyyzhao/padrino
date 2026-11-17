@@ -23,6 +23,7 @@ from padrino.mafia2video.tts import (
     Gemini,
     KeyPool,
     Rejected,
+    TTSError,
     assess,
     cache_key,
     duration_limits,
@@ -591,3 +592,79 @@ def test_unverified_when_asr_down_then_verify(
     state["asr_up"] = True
     assert verify(tmp_path, **kw) == {"u1": "ok"}
     assert json.loads((tmp_path / "tts-report.json").read_text())["u1"]["wer"] == 0.0
+
+
+def _leak_client(durations: list[float]) -> tuple[httpx.Client, list[int]]:
+    """TTS fake that returns clips of the given seconds in order (last one repeats)."""
+    calls: list[int] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        d = durations[min(len(calls), len(durations) - 1)]
+        calls.append(1)
+        x = np.concatenate([_tone(d), np.zeros((SR // 2, 1), np.float32)])
+        blob = base64.b64encode(wav_bytes(x, SR)).decode()
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [{"inlineData": {"mimeType": "audio/wav", "data": blob}}]
+                        }
+                    }
+                ]
+            },
+        )
+
+    return httpx.Client(transport=httpx.MockTransport(handler)), calls
+
+
+_LEAK_SPEC = ClipSpec(
+    id="l1",
+    beat_id="b",
+    speaker="narrator",
+    channel="narration",
+    voice="Charon",
+    style="weary",
+    text="good evening friend",
+)
+
+
+def test_leaky_take_is_rerolled_never_kept(tmp_path: Path) -> None:
+    client, calls = _leak_client([9.0, 9.0, 9.0, 1.2])  # three leaks, then a clean read
+    synthesize(
+        [_LEAK_SPEC],
+        tmp_path,
+        models=("m",),
+        cache_dir=tmp_path / "c",
+        qa=False,
+        retries=1,
+        client=client,
+        pool=KeyPool(["k"], per_min=1000),
+    )
+    assert len(calls) == 4  # retries=1 alone would have stopped at 2
+    row = json.loads((tmp_path / "tts-report.json").read_text())["l1"]
+    assert row["duration"] < 2.5 and row["flags"] == []
+
+
+def test_all_leaky_clip_is_left_missing(tmp_path: Path) -> None:
+    client, calls = _leak_client([9.0])
+    try:
+        synthesize(
+            [_LEAK_SPEC],
+            tmp_path,
+            models=("m",),
+            cache_dir=tmp_path / "c",
+            qa=False,
+            retries=1,
+            client=client,
+            pool=KeyPool(["k"], per_min=1000),
+        )
+    except TTSError as e:
+        assert "1 of 1" in str(e)
+    else:
+        raise AssertionError("a clip that always leaks must not be shipped")
+    assert len(calls) == 5  # 1 + LEAK_RETRIES
+    row = json.loads((tmp_path / "tts-report.json").read_text())["l1"]
+    assert row["qa"] == "missing" and "leaked" in row["error"]
+    assert not (tmp_path / "l1.wav").exists()

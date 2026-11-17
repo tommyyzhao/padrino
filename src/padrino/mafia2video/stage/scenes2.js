@@ -8,7 +8,7 @@
   S.narrCaption = (c, E) => {
     const clip = E.voice.clip;
     const k = E.t - clip.t0, fin = smooth(prog(k, 0, 0.3)), fout = smooth(prog(clip.t1 - E.t, 0, 0.3));
-    const a = Math.min(fin, fout);
+    const a = Math.min(fin, fout) * (1 - (E.panelIn || 0));
     if (a <= 0) return;
     c.save();
     c.font = S.font(36, S.F.play, 'italic');
@@ -66,13 +66,16 @@
     const chan = b.channel;
     const level = E.voice && E.voice.speaker === b.seat ? E.voice.level : 0;
     const nFrac = clip ? prog(E.t, clip.t0, clip.t1) : prog(E.lt, 0.3, E.dur - 0.5);
-    const tin = easeOut4(prog(E.lt, 0, 0.5));
+    // the panel arrives ~0.3s before the quote clip, so narrator lead-ins play over the bare scene
+    const qs = clip && clip.speaker !== 'narrator' ? clip.t0 - 0.3 : E.B.t0;
+    const lq = E.t - qs, tin = easeOut4(prog(lq, 0, 0.5));
+    E.panelIn = tin;
     const idx = seatIdx(b.seat), p = S.seatPos(idx);
     const text = b.text;
 
     if (chan === 'public') {
       const dead = !!E.state.dead[b.seat];
-      S.tableScene(c, E, { glowSeat: b.seat, glow: level, place: { cx: 1240, cy: 340, k: 0.72 }, dim: (s) => (s === b.seat ? 0 : 0.35), dark: 0.88 });
+      S.tableScene(c, E, { glowSeat: b.seat, glow: level, place: { cx: lerp(960, 1240, tin), cy: lerp(480, 340, tin), k: lerp(0.9, 0.72, tin) }, dim: (s) => (s === b.seat ? 0 : 0.35 * tin), dark: 0.88 });
       // speaker card in the left column (clear of the table)
       const cx = 250, cy = 345 + (1 - tin) * 40;
       c.save(); c.globalAlpha = tin;
@@ -110,18 +113,23 @@
       if (r.pageCount > 1) { c.font = S.font(18, S.F.elite); c.fillStyle = '#b97278'; S.spaced(c, `${r.page + 1}/${r.pageCount}`, pw - 44, ph - 36, 2, 'right'); }
       c.restore();
       // stamp
-      const sk = prog(E.lt, 0.15, 0.55);
+      const sk = prog(lq, 0.1, 0.5);
       S.drawStamp(c, 'PRIVATE · MAFIA CHANNEL', px + pw / 2, py + 110, 56, S.BLOOD, -0.03, sk > 0 ? Math.min(1, sk * 3) * 0.95 : 0);
       S.World.reels(c, 290, 880, E.t, 0.85 * tin);
       c.fillStyle = 'rgba(0,0,0,0.0)';
     } else { // thought
-      S.World.desk(c, E.t);
+      // narrator lead-in: hold the table (speaker's tag lit) and cross-dissolve to the desk at the pre-roll
+      const lead = clip && clip.speaker !== 'narrator' && clip.t0 - E.B.t0 > 1.0;
+      if (lead && tin < 1) {
+        S.tableScene(c, E, { glowSeat: b.seat, glow: 0.35, place: { cx: 960, cy: 480, k: 0.9 + 0.05 * prog(E.lt, 0, Math.max(1, clip.t0 - E.B.t0)) }, dim: (s) => (s === b.seat ? 0 : 0.4), dark: 0.88 });
+        c.save(); c.globalAlpha = tin; S.World.desk(c, E.t); c.restore();
+      } else S.World.desk(c, E.t);
       const cx = 270, cy = 360 + (1 - tin) * 40;
       c.save(); c.globalAlpha = tin;
       S.drawCard(c, m, { x: cx, y: cy, s: 0.78 + level * 0.015, rot: -0.04, role: false, glow: level * 0.5 });
       c.restore();
       // notepad page
-      const pw = 1250, nl = Math.min(8, S.fit(c, text, S.F.hand, '', pw - 190, 8 * 56 * 1.1, 56, 40, 1.1, 8).lines.length), ph = Math.max(360, 230 + nl * 62 + 40), px = 520, py = 150;
+      const pw = 1250, nl = Math.min(8, S.fit(c, text, S.F.hand, '', pw - 190, 8 * 56 * 1.1, 56, 40, 1.1, 8).lines.length), ph = Math.max(300, 200 + nl * 62 + 50), px = 520, py = 150;
       c.save(); c.globalAlpha = tin; c.translate(px + pw / 2, py + ph / 2 + (1 - tin) * 40); c.rotate(-0.028); c.translate(-pw / 2, -ph / 2);
       c.shadowColor = 'rgba(0,0,0,0.85)'; c.shadowBlur = 40; c.shadowOffsetY = 18;
       c.fillStyle = '#d6d2c2'; c.beginPath();

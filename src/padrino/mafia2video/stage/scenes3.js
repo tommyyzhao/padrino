@@ -190,7 +190,7 @@
     const ca = smooth(prog(E.lt, 0.2, 0.9));
     c.globalAlpha = ca; c.font = S.font(40, S.F.bebas); c.fillStyle = '#bdbbb1';
     const f = E.state.dead[b.seat] ? '' : '';
-    S.spaced(c, b.cause === 'day_vote' ? 'VOTED OUT BY THE TOWN' : 'FOUND DEAD AT DAWN', W / 2, 960, 14, 'center');
+    S.spaced(c, b.cause === 'day_vote' ? 'VOTED OUT BY THE TOWN' : 'FOUND DEAD AT DAWN', W / 2, 872, 14, 'center');
     c.globalAlpha = 1;
     if (sm && E.t >= sm.t && E.t - sm.t < 0.4) { c.fillStyle = `rgba(${mafia ? '179,18,46' : '255,255,255'},${0.35 * (1 - (E.t - sm.t) / 0.4)})`; c.fillRect(0, 0, W, H); }
   };
@@ -227,7 +227,7 @@
     }
   };
 
-  const boardPos = (i) => { const col = i % 4, row = (i / 4) | 0, n = row ? 3 : 4; const x0 = W / 2 - (n - 1) * 215; return { x: x0 + col * 430 - (row ? 0 : 0), y: 330 + row * 400 + (row ? 20 : 0), r: ((S.h2(i, 5) - 0.5) * 0.12) }; };
+  const boardPos = (i) => { const col = i % 4, row = (i / 4) | 0, n = row ? 3 : 4; const x0 = W / 2 - (n - 1) * 215; return { x: x0 + col * 430 - (row ? 0 : 0), y: 300 + row * 380, r: ((S.h2(i, 5) - 0.5) * 0.12) }; };
   const boardScene = (c, E) => {
     const b = E.B.beat, cast = S.TL.cast;
     c.save(); S.camera(c, E, { zoom0: 1.0, zoom1: 1.06 });
@@ -327,7 +327,7 @@
     const flipStart = vm ? vm.t + 0.3 : E.B.t0 + 1.3;
     const flips = {};
     S.TL.cast.forEach((m, i) => { flips[m.seat] = prog(E.t - flipStart, i * 0.18, i * 0.18 + 0.6); });
-    S.tableScene(c, E, { place: { cx: 960, cy: 600, k: 0.84 }, dark: 0.82, flip: flips, blinds: 0.4 });
+    S.tableScene(c, E, { place: { cx: 960, cy: 548, k: 0.78 }, dark: 0.82, flip: flips, blinds: 0.4 });
     const gr = c.createLinearGradient(0, 0, 0, 320); gr.addColorStop(0, 'rgba(0,0,0,0.92)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); c.fillStyle = gr; c.fillRect(0, 0, W, 320);
     // mafia cards get blood glow after flip
     c.fillStyle = `rgba(0,0,0,${0.35 * smooth(prog(vt, 0, 0.6))})`; c.fillRect(0, 0, W, 200);
@@ -372,12 +372,12 @@
     c.save(); S.camera(c, E, { zoom0: 1.0, zoom1: 1.05 }); S.World.roofs(c, E.t, { parallax: 0.2 }); c.restore();
     c.fillStyle = 'rgba(0,0,0,0.72)'; c.fillRect(0, 0, W, H);
     const facts = b.facts || [], credits = b.credits || [];
-    const factT = Math.min(E.dur * 0.5, Math.max(4, facts.length * 2.4));
+    const factT = Math.min(E.dur * 0.5, Math.max(3, facts.length * 3.0));
     if (E.lt < factT + 0.6 && facts.length) {
       const per = factT / facts.length;
       facts.forEach((f, i) => {
         const t0 = i * per, ti = E.lt - t0; if (ti < 0 || ti > per + 0.5) return;
-        const a = smooth(prog(ti, 0, 0.5)) * (1 - smooth(prog(ti, per - 0.4, per + 0.4)));
+        const a = smooth(prog(ti, 0, 0.5)) * (1 - smooth(prog(ti, per - 0.45, per)));
         c.save(); c.globalAlpha = a; c.translate(0, (1 - smooth(prog(ti, 0, 0.5))) * 24);
         const w = 1240, h = 250, x = W / 2 - w / 2, y = H / 2 - h / 2;
         c.fillStyle = 'rgba(12,12,11,0.9)'; c.fillRect(x, y, w, h); c.fillStyle = 'rgba(255,255,255,0.1)'; c.fillRect(x, y, w, 2);
@@ -390,8 +390,8 @@
       });
     }
     // rolling credits: a heading gets extra room, blank lines are short gaps
-    const ct = E.lt - factT;
-    if (ct > -0.5 && credits.length) {
+    const ct = E.lt - (factT - 0.2);
+    if (ct > 0 && credits.length) {
       const rows = []; let yy = 0;
       credits.forEach((ln, i) => {
         if (!ln) { yy += 44; return; }
@@ -399,15 +399,15 @@
         rows.push({ ln, y: yy, head });
         yy += head ? 190 : 78;
       });
-      const total = yy, start = H + 60, end = H / 2 - (total - 78); // last line parks mid-screen
-      const travel = Math.max(4, E.dur - factT - 3);
-      const y0 = lerp(start, end, easeInOut(prog(ct, 0, travel)));
+      const total = yy, start = H - 190, end = H / 2 - (total - 78); // last line parks mid-screen
+      const travel = Math.max(4, E.dur - factT - 2.4);
+      const y0 = lerp(start, end, prog(ct, 0, travel));
       c.save();
       rows.forEach((r) => {
         const y = y0 + r.y;
         if (y < -120 || y > H + 120) return;
         const edge = Math.min(smooth(prog(y, -20, 170)), 1 - smooth(prog(y, H - 170, H + 20)));
-        c.globalAlpha = edge * smooth(prog(ct, -0.5, 0.5));
+        c.globalAlpha = edge * smooth(prog(ct, 0, 0.5));
         if (r.head) { c.font = S.font(104, S.F.limelight); c.fillStyle = '#f3f1e8'; c.shadowColor = 'rgba(255,255,255,0.3)'; c.shadowBlur = 30; S.spaced(c, r.ln.toUpperCase(), W / 2, y + 40, 10, 'center'); c.shadowBlur = 0; }
         else { c.font = S.font(34, S.F.bebas); c.fillStyle = '#cfcdc4'; S.spaced(c, r.ln.toUpperCase(), W / 2, y, 8, 'center'); }
       });

@@ -75,14 +75,15 @@
     if (isCold(i)) coldOpen(c, E);
     c.restore();
     // narrator subtitles under non-line beats
-    if (E.B.beat.kind !== 'line' && E.voice && E.voice.narr && S.narrCaption) S.narrCaption(c, E);
+    if (E.voice && E.voice.narr && S.narrCaption) S.narrCaption(c, E);
   };
 
   // Transition between beat i-1 -> i inside the first TR seconds of beat i.
-  const TR = { dissolve: 0.5, iris: 0.7, whip: 0.45, dip: 0.6 };
+  const TR = { dissolve: 0.5, iris: 0.6, whip: 0.35, dip: 0.6 };
   const transKind = (a, b) => {
     const ka = a.beat.kind, kb = b.beat.kind;
-    if (kb === 'phase' || ka === 'phase') return 'iris';
+    if (kb === 'phase') return 'iris';
+    if (ka === 'phase') return 'dissolve'; // never let an iris disc cover a legible chapter label
     if (kb === 'verdict' || kb === 'outro' || kb === 'title') return 'dip';
     if (ka === 'narration' && kb === 'narration') return 'whip';
     if (kb === 'reveal') return 'dissolve';
@@ -115,7 +116,7 @@
           ctx.beginPath(); ctx.arc(W / 2, H / 2, e * 1250, 0, 6.3832); ctx.stroke();
         } else if (kind === 'whip') {
           const off = easeInOut(k) * W * 1.1;
-          ctx.filter = `blur(${Math.sin(Math.PI * k) * 26}px)`;
+          ctx.filter = `blur(${Math.sin(Math.PI * k) * 12}px)`;
           ctx.drawImage(prev, -off, 0); ctx.drawImage(scene, W * 1.1 - off, 0);
           ctx.filter = 'none';
         }
