@@ -53,11 +53,13 @@
       blue: 1, place: PL, dark: 0.93, blinds: 0.15, smoke: 0.14, rain: true,
       dim: (s) => (active.length && !active.some((m) => m.seat === s || m.target === s) ? 0.5 : 0),
     });
+    const kills2 = marks.filter((m) => m.kind === 'kill');
     // icons travelling actor -> target
     for (const m of marks) {
       if (!['protect', 'investigate', 'kill'].includes(m.kind)) continue;
       const ti = E.t - m.t; if (ti < 0 || ti > 3.2) continue;
       if (saved && m.kind === 'kill') continue; // SAVED supersedes the shot
+      if (m.kind === 'kill' && kills2.length > 1 && new Set(kills2.map((k) => k.target)).size > 1 && E.t >= Math.max(...kills2.map((k) => k.t)) + 1.0) continue; // so does the NO AGREEMENT stamp
       const A = seatXY(tf, m.seat, -50), T = seatXY(tf, m.target, -50), ic = ICON[m.kind];
       const k = easeInOut(prog(ti, 0, 0.9)), fade = 1 - smooth(prog(ti, 2.4, 3.2));
       const x = lerp(A.x, T.x, k), y = lerp(A.y, T.y, k) - Math.sin(Math.PI * k) * 90;
@@ -105,7 +107,17 @@
       plaqueA = a;
       if (cur.kind === 'split') {
         c.save(); c.translate(W / 2, 400); const sc = S.slam(prog(ti, 0, 0.3)); c.scale(sc, sc); c.translate(-W / 2, -400);
-        S.drawStamp(c, 'NO AGREEMENT', W / 2, 400, 86, BLOOD, -0.06, a * 0.96, 'THE MAFIA SPLIT THEIR VOTE');
+        S.drawStamp(c, 'NO AGREEMENT', W / 2, 400, 92, BLOOD, -0.06, a * 0.96, 'NO KILL TONIGHT');
+        // the doctor's shield stays on its target, dimmed, so the audience sees the split was what saved nobody
+        const pm = marks.find((q) => q.kind === 'protect');
+        if (pm) {
+          const P = seatXY(tf, pm.target, -50);
+          c.save(); c.globalAlpha = 0.6 * a; c.translate(P.x, P.y);
+          c.fillStyle = 'rgba(8,10,16,0.92)'; c.beginPath(); c.arc(0, 0, 44, 0, 6.3); c.fill();
+          c.strokeStyle = '#cfd8ea'; c.lineWidth = 3; c.stroke();
+          c.save(); c.scale(0.5, 0.5); ICON.protect.draw(c, 60); c.restore();
+          c.restore();
+        }
         c.restore();
         if (ti < 0.4) { c.fillStyle = `rgba(179,18,46,${0.3 * (1 - ti / 0.4)})`; c.fillRect(0, 0, W, H); }
       } else if (cur.kind === 'save') {

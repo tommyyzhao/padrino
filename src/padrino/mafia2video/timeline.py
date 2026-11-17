@@ -47,6 +47,17 @@ CHANNEL_STYLE = {
 }
 _NUM = ("ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN")
 _PHASE_RE = re.compile(r"^(DAY|NIGHT)_(\d+)_?(.*)$")
+_SHORTHAND = (  # game-log shorthand -> how a person would say it (screen text stays verbatim)
+    (re.compile(r"\bR(\d)\b"), r"round \1"),
+    (re.compile(r"\bN(\d)\b"), r"night \1"),
+    (re.compile(r"\bD(\d)\b"), r"day \1"),
+)
+
+
+def speakable(text: str) -> str:
+    for pattern, spoken in _SHORTHAND:
+        text = pattern.sub(spoken, text)
+    return text
 
 
 def plan_clips(script: Script, *, narrator_voice: str, narrator_style: str) -> list[ClipSpec]:
@@ -81,7 +92,7 @@ def plan_clips(script: Script, *, narrator_voice: str, narrator_style: str) -> l
                     beat_id=b.id,
                     speaker=b.seat,
                     channel=b.channel,
-                    text=b.text,
+                    text=speakable(b.text),
                     voice=c.voice,
                     style=style,
                 )
@@ -257,13 +268,13 @@ def layout(
             t = t1
             continue
         elif isinstance(b, VoteBeat):
-            k = t0 + 1.0
+            k = t0 + 0.7
             for v in b.votes:
                 marks.append(Mark(t=k, kind="vote", seat=v.voter, target=v.target))
-                k += 0.6
-            marks.append(Mark(t=k + 0.5, kind="tally", target=b.eliminated, value=b.reason))
-            end = run(narration, k + 1.2)
-            t1 = max(k + 2.6, end + TAIL)
+                k += 0.45
+            marks.append(Mark(t=k + 0.3, kind="tally", target=b.eliminated, value=b.reason))
+            end = run(narration, k + 0.5)
+            t1 = max(k + 1.9, end + TAIL)
         elif isinstance(b, NightBeat):
             k = t0 + 1.2
             order = {"protect": 0, "investigate": 1, "kill": 2}
@@ -289,8 +300,8 @@ def layout(
                 Mark(t=t0 + 1.4, kind="flip", target=b.seat, value=b.role),
                 Mark(t=t0 + 2.3, kind="stamp", target=b.seat, value=b.faction),
             ]
-            end = run(narration, t0 + 3.0)
-            t1 = max(t0 + 5.0, end + TAIL)
+            end = run(narration, t0 + 2.4)
+            t1 = max(t0 + 4.2, end + TAIL)
         elif isinstance(b, NarrationBeat):
             end = run(narration, t0 + 0.8)
             t1 = end + 1.0

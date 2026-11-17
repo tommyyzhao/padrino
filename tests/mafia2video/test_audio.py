@@ -668,3 +668,40 @@ def test_all_leaky_clip_is_left_missing(tmp_path: Path) -> None:
     row = json.loads((tmp_path / "tts-report.json").read_text())["l1"]
     assert row["qa"] == "missing" and "leaked" in row["error"]
     assert not (tmp_path / "l1.wav").exists()
+
+
+def test_voice_channels_level_matched_and_not_telephone() -> None:
+    rng = np.random.default_rng(3)
+    n = 48_000 * 3
+    t = np.arange(n) / 48_000
+    # speech-like: pitched buzz + broadband noise, gated into syllables
+    gate = (np.sin(2 * np.pi * 3.5 * t) > -0.3).astype(np.float64)
+    x = (
+        (
+            np.sin(2 * np.pi * 140 * t)
+            + 0.5 * np.sin(2 * np.pi * 280 * t)
+            + 0.4 * rng.standard_normal(n)
+        )
+        * gate
+        * 0.1
+    )
+    levels = {
+        ch: mix.active_rms(mix.process_voice(x, ch))
+        for ch in ("narration", "public", "mafia", "thought")
+    }
+    ref = levels["narration"]
+    for ch, v in levels.items():
+        assert abs(20 * math.log10(v / ref)) < 1.0, (ch, levels)  # every channel within 1 dB
+    thought = mix.process_voice(x, "thought")[: n // 2, 0]  # full range: still has >8 kHz air
+    assert float(np.abs(np.fft.rfft(thought))[int(9000 * len(thought) / 48_000) :].sum()) > 0
+    maf = np.abs(np.fft.rfft(mix.process_voice(x, "mafia")[:n, 0]))
+    dry = np.abs(np.fft.rfft(x))
+    f = np.fft.rfftfreq(n, 1 / 48_000)
+
+    def tilt(spec: np.ndarray, lo: float, hi: float, ref_lo: float, ref_hi: float) -> float:
+        a = float(spec[(f >= lo) & (f < hi)].mean())
+        return a / float(spec[(f >= ref_lo) & (f < ref_hi)].mean())
+
+    harsh = tilt(maf, 2500, 4000, 1000, 2500)
+    assert harsh < 1.2 * tilt(dry, 2500, 4000, 1000, 2500)  # no resonant peak in 2.5-4 kHz
+    assert tilt(maf, 7000, 12000, 300, 2500) < 0.6 * tilt(dry, 7000, 12000, 300, 2500)  # top cut

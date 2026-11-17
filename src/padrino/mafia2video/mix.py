@@ -36,6 +36,7 @@ SFX_GAIN = {
 }  # fmt: skip
 BED_GAIN = {"rain": 0.08, "room": 0.05, "crackle": 0.03}
 MUSIC_RMS = 0.085
+VOICE_RMS = 0.15  # speaking-frame RMS every voice channel is matched to (= the old narration level)
 STING_GAIN = 0.55
 
 # ---------------------------------------------------------------------------
@@ -56,28 +57,39 @@ def _echo(x: F, taps: Sequence[tuple[float, float]]) -> F:
     return out
 
 
+def active_rms(y: F, win: int = SR // 100) -> float:
+    """RMS over speaking frames only (within 35 dB of the loudest frame), channels averaged."""
+    mono = y if y.ndim == 1 else y.mean(axis=1)
+    k = len(mono) // win
+    if k == 0:
+        return 0.0
+    fr = np.sqrt((mono[: k * win].reshape(k, win) ** 2).mean(axis=1))
+    live = fr[fr > fr.max() * 10 ** (-35 / 20)]
+    return float(np.sqrt((live**2).mean())) if len(live) else 0.0
+
+
 def process_voice(x: F, channel: str) -> F:
-    """24/48 kHz mono speech -> stereo with the channel's colour. Returns (n + tail, 2)."""
+    """24/48 kHz mono speech -> stereo with the channel's colour. Returns (n + tail, 2).
+
+    Colour only: every channel is then level-matched on its speaking frames, so no seat or
+    channel depends on how much its filter happened to cost.
+    """
     rng = np.random.default_rng(7)
     if (
         channel == "narration"
     ):  # warm, close, vintage: low shelf up, top rolled off, a touch of tube
         y = sfx.filt(x, 70, 9500, 2) + 0.35 * sfx.filt(x, 90, 320, 2)
-        y = np.tanh(y * 1.4) / 1.4
-        return _mono_to_stereo(y * 1.26)  # +2 dB: narration leads the mix
-    if channel == "mafia":  # backroom: band-limited, slightly nasal, small dead room
-        y = sfx.filt(x, 220, 3600, 3)
-        y = np.tanh(y * 1.8) / 1.8
-        return (
-            np.asarray(sfx.reverb(y, rng, 0.28, 0.10, 3000)) * 1.78
-        )  # +2 dB: band-limiting costs level
-    if channel == "thought":  # inner monologue: soft, darker, echoing
-        y = sfx.filt(x, 120, 6500, 2) * 0.8
-        wet = np.asarray(sfx.reverb(_echo(y, ((0.19, 0.38), (0.41, 0.2))), rng, 1.0, 0.3, 4500))
-        return wet * 1.15
-    return (
-        np.asarray(sfx.reverb(sfx.filt(x, 80, 12000, 2), rng, 0.45, 0.14, 6000)) * 1.19
-    )  # +1.5 dB
+        out = _mono_to_stereo(np.tanh(y * 1.4) / 1.4)
+    elif channel == "mafia":  # smoky backroom: 180 Hz-6 kHz, no resonance, a small dead room
+        out = np.asarray(sfx.reverb(sfx.filt(x, 180, 6000, 2), rng, 0.28, 0.10, 3500))
+    elif channel == "thought":  # intimate: full range, a soft short echo, a gentle air cut
+        y = x - 0.4 * sfx.filt(x, 8000, None, 2)  # ~-4 dB shelf above 8 kHz
+        echo = _echo(y, ((0.13, 0.22), (0.29, 0.10)))
+        out = np.asarray(sfx.reverb(echo, rng, 0.5, 0.15, 6000))
+    else:  # public: the room
+        out = np.asarray(sfx.reverb(sfx.filt(x, 80, 12000, 2), rng, 0.45, 0.14, 6000))
+    cur = active_rms(out)
+    return out * (VOICE_RMS / cur) if cur > 0 else out
 
 
 def render_voice(clips: Sequence[Clip], base: Path, n: int) -> Samples:

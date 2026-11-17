@@ -10,7 +10,7 @@ from padrino.mafia2video.director import assemble, direct, locate
 from padrino.mafia2video.schema import GameMeta, LineBeat, NightBeat, OutroBeat, RevealBeat
 from padrino.mafia2video.skeleton import build_skeleton
 from padrino.mafia2video.source import EventRecord, GameRecord, SeatRecord, Thought
-from padrino.mafia2video.timeline import layout, plan_clips
+from padrino.mafia2video.timeline import layout, plan_clips, speakable
 
 SLUGS = ["cc/claude-sonnet-5-5", "cx/gpt-6-luna", "gcli/grok-4.7", "cc/claude-sonnet-5-5"]
 ROLES = [("DOCTOR", "TOWN"), ("VILLAGER", "TOWN"), ("MAFIA_GOON", "MAFIA"), ("DETECTIVE", "TOWN")]
@@ -236,3 +236,10 @@ def test_direct_repairs_then_fact_checks() -> None:
     assert script.title == "Test Noir"
     assert "reply was not a JSON object" in prompts[1] and "fact-check [verdict]" in prompts[2]
     assert len([t for t in transcript if "reply" in t]) == 3
+
+
+def test_speakable_expands_log_shorthand_only() -> None:
+    assert speakable("withholding hard claim in R3 until N2") == (
+        "withholding hard claim in round 3 until night 2"
+    )
+    assert speakable("P03 voted P07 on Day 1") == "P03 voted P07 on Day 1"
