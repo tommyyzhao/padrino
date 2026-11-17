@@ -60,10 +60,13 @@ from `spare_voices`. Logos are lobehub icons (MIT) under `assets/logos/`.
 
 ## Voices, score and sound
 
-- **Voices.** Gemini TTS (`gemini-3.8-flash-tts`, falling back to `gemini-3.1-flash-tts-preview`).
-  The prompt is structured (audio profile, director's notes, transcript). A bracketed style
-  prefix gets read aloud by 3.8. Every new clip is transcribed back and re-rolled on a high
-  word error rate or an implausible length. Keys rotate on rate limits.
+- **Voices.** Gemini TTS, one model per film (`--tts-model`, default `gemini-3.8-flash-tts`):
+  the same prebuilt voice sounds like a different person on another TTS model. The prompt is
+  structured (audio profile, director's notes, transcript); 3.8 reads a bracketed style
+  prefix aloud, and even the structured profile leaks into roughly 1 in 20 takes. Every take
+  is length-checked and transcribed back; a leaked take is never kept (re-rolled up to 5
+  times, else the clip is left missing). Keys rotate on rate limits; free tier is 10 TTS
+  requests per model per key per day, so a film needs several keys or one day's budget.
 - **Score.** Lyria RealTime cues, one per mood (`overture`, `lineup`, `day`, `backroom`,
   `night`, `tension`, `sting`, `triumph`, `doom`, `outro`). Each cue is generated once into a
   shared library (`~/.cache/padrino/mafia2video/music`) and reused by every film.
