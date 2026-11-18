@@ -1,56 +1,61 @@
-# Pseudonymous reporting names for models in public and ledger reports.
+# Persistent reporting names: one NATO-style callsign per model, shown in-game, in the ledger
+# and in films.
 #
-# Source of truth for names. `pool` is the vetted list; `assignments` maps a
-# canonical model key (<lab>/<model id>, lowercase) to its name. The DB table
-# `reporting_names` mirrors `assignments`; on any conflict this file wins.
+# Source of truth. `assignments` maps a canonical model key (<lab>/<model id>, lowercase) to a
+# hand-picked name that fits the model's vibe (see mafia2video/models.yaml `style`). The DB table
+# `reporting_names` mirrors it; on any conflict this file wins. `pool` holds every vetted name:
+# the assigned ones first, then spares that `propose_name` hands to a model nobody curated yet.
+# Curate a vibe name in `assignments` before a new model's first game.
 #
 # Vetting (enforced in tests/test_reporting_names.py):
-#   - two words: a mythic or cosmic place, phenomenon, or object, then a tech noun
-#   - every word unique across the pool, case-insensitive
-#   - first three letters of first words unique
-#   - tech nouns come from one prestige tier and are used once each
-#   - no lab/model names, zodiac, role hints, gendered names, death/deceit words,
-#     sacred places, extremist-esoteric terms, or negative slang
+#   - one word, letters only, at most 3 syllables, unique, distinct first three letters
+#   - no lab/model words (even as substrings), zodiac, role hints, given names,
+#     deceit/death/crime words, deities or weapons
 # Append new names; never reorder or delete existing ones.
-# Growing the pool: add the tech noun to the prestige tier (TECH_NOUNS in
-# tests/test_reporting_names.py) first, then append the new name here. A name whose
-# second word is not in the tier fails the vetting test. The pool cap is the tier size.
 pool:
-  - Bifrost Rectifier
-  - Avalon Engine
-  - Arcadia Array
-  - Eldorado Vector
-  - Asgard Circuit
-  - Atlantis Foundry
-  - Lemuria Forge
-  - Camelot Pylon
-  - Lyonesse Turbine
-  - Pulsar Reactor
-  - Quasar Conduit
-  - Nebula Injector
-  - Polaris Thruster
-  - Canopus Coil
-  - Antares Dynamo
-  - Rigel Anvil
-  - Vega Rotor
-  - Altair Photon
-  - Sirius Laser
-  - Ophir Plasma
-  - Hesperia Magnet
-  - Cygnus Servo
-  - Zenith Piston
-  - Solstice Flywheel
-  - Equinox Capacitor
-  - Comet Spindle
-  - Pleiades Kernel
-  - Aether Gyro
+  # assigned
+  - Monolith
+  - Fulcrum
+  - Firefly
+  - Envoy
+  - Maverick
+  - Scramble
+  - Ripcord
+  - Bulldog
+  - Tailwind
+  # spares
+  - Flanker
+  - Foxbat
+  - Condor
+  - Fresco
+  - Bison
+  - Mainstay
+  - Tomcat
+  - Harrier
+  - Typhoon
+  - Jaguar
+  - Skyhawk
+  - Mustang
+  - Spitfire
+  - Kingfisher
+  - Galaxy
+  - Starlifter
+  - Gripen
+  - Tempest
+  - Comet
+  - Kestrel
+  - Pelican
+  - Zenith
+  - Quasar
+  - Corvette
+  - Nomad
 assignments:
-  anthropic/claude-haiku-5-5: Nebula Injector
-  anthropic/claude-opus-5-5: Eldorado Vector
-  anthropic/claude-sonnet-5-5: Lemuria Forge
-  openai/gpt-6-luna: Zenith Piston
-  xai/grok-4.7: Ophir Plasma
-  minimax/minimax-m3: Solstice Flywheel
-  minimax/minimax-m3.1-flash: Canopus Coil
-  meta/muse-ember-1.0: Vega Rotor
-  meta/muse-spark-1.3-contributor: Pulsar Reactor
+  anthropic/claude-opus-5-5: Monolith  # grave, deliberate, the patient elder of the table
+  anthropic/claude-sonnet-5-5: Fulcrum  # measured, warm, quietly analytical: the balance point
+  anthropic/claude-haiku-5-5: Firefly  # brisk, bright, economical
+  openai/gpt-6-luna: Envoy  # polished, composed, smooth as a press secretary
+  xai/grok-4.7: Maverick  # cocky, sardonic, streetwise
+  minimax/minimax-m3.1-flash: Scramble  # quick, eager, a little anxious
+  minimax/minimax-m3: Ripcord  # quick, eager: the older MiniMax
+  meta/muse-spark-1.3-contributor: Bulldog  # sharp, determined, clipped like a beat cop
+  meta/muse-ember-1.0: Tailwind  # breezy, friendly, easygoing

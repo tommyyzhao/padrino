@@ -13,53 +13,28 @@ from padrino.reporting.names import (
     propose_name,
 )
 
-# Status-flat prestige tier: the only allowed second words, each used once.
-TECH_NOUNS = frozenset(
-    {"engine", "reactor", "dynamo", "turbine", "conduit", "forge", "pylon", "foundry",
-     "rotor", "coil", "anvil", "photon", "laser", "plasma", "magnet", "servo", "piston",
-     "flywheel", "capacitor", "injector", "rectifier", "spindle", "kernel", "thruster",
-     "gyro", "array", "circuit", "vector"}
+# Lab and model words: banned even inside a longer word, so no name hints at who plays.
+LAB_MODEL_WORDS = frozenset(
+    {"claude", "sonnet", "opus", "haiku", "fable", "gemini", "gemma", "gpt", "grok", "llama",
+     "mistral", "qwen", "deepseek", "muse", "spark", "ember", "minimax", "flash", "luna",
+     "anthropic", "openai", "xai", "meta", "google", "alibaba"}
 )  # fmt: skip
 
-BANNED_TOKENS = frozenset(
+BANNED_WORDS = frozenset(
     {
-        # every word in the rejected pool, plus lab and model names
-        "vanta", "meridian", "lattice", "node", "relay", "atlas", "harbor", "prism",
-        "gantry", "monolith", "beacon", "cascade", "lumen", "sable", "tundra", "helix",
-        "basalt", "yarrow", "marrow", "jasper", "kelvin", "iris", "juniper", "echo",
-        "oriel", "nova", "delta", "haven", "umbra", "obsidian", "onyx", "eclipse",
-        "dusk", "hollow", "corvid", "cinder", "sunder", "mire", "vortex", "hydra",
-        "lantern", "lodestar", "quorum", "covenant", "index", "serac", "wicket",
-        "orrery", "rivet", "pagoda", "jetty", "brisk", "plinth", "rocket", "ledger",
-        "claude", "sonnet", "opus", "haiku", "gemini", "gpt", "grok", "llama",
-        "mistral", "qwen", "deepseek", "muse", "spark", "ember", "minimax", "phi",
-        "gemma", "anthropic", "openai", "xai", "meta", "luna",
         # zodiac
         "aries", "taurus", "cancer", "leo", "virgo", "libra", "scorpio",
         "sagittarius", "capricorn", "aquarius", "pisces",
-        # gendered or role-hinting given names
-        "sophia", "lucia", "maria", "anna", "jadeline", "seer", "guardian", "shield",
-        "judge", "healer",
-        # sacred or religious places: reads as devotional, not neutral
-        "shambhala", "kailash", "meru",
-        # extremist-esoteric associations
-        "thule", "hyperborea",
-        # afterlife: reads as death
-        "elysium",
-        # signals intelligence and status signalling
-        "mensa",
-        # negative slang ("unhinged") and pandemic/beer connotations
-        "crank", "hinge", "corona",
-        # mundane or hardware-grimy nouns dropped from the pool
-        "socket", "cog", "lever", "buffer", "modem", "cable", "bearing", "ballast",
-        "splice", "spool", "truss", "pipeline", "chassis", "gearbox", "manifold",
-        "ratchet", "sprocket", "lathe", "solenoid", "torque", "kiln",
+        # Mafia role hints: protect, investigate, judge
+        "guardian", "shield", "bastion", "sentinel", "seer", "oracle", "judge", "healer",
+        "medic", "doctor", "detective", "sheriff", "inspector", "tracer", "watchman",
+        # deceit, death and crime: these would bias trust in a deception game
+        "viper", "shadow", "ghost", "phantom", "reaper", "wraith", "specter", "mirage",
+        "assassin", "corsair", "fencer", "blackjack", "candid", "outlaw", "bandit",
+        # deities and weapons
+        "vulcan", "valkyrie", "hercules", "rapier", "sabre", "javelin", "stiletto",
     }
 )  # fmt: skip
-
-
-def _tokens(name: str) -> list[str]:
-    return [t for t in re.split(r"[^a-z]+", name.lower()) if t]
 
 
 def _syllables(word: str) -> int:
@@ -70,45 +45,33 @@ def _syllables(word: str) -> int:
     return max(count, 1)
 
 
-# Capped by the prestige tech-noun tier (28 nouns, each used once): a 32-name pool
-# cannot keep every second word unique. Adding nouns to TECH_NOUNS raises this.
-POOL_MINIMUM = 28
+POOL_MINIMUM = 30
 
 
 def test_pool_has_at_least_minimum_names_and_no_duplicates() -> None:
     pool = load_pool()
     assert len(pool) >= POOL_MINIMUM
-    assert len(set(pool)) == len(pool)
+    assert len({n.lower() for n in pool}) == len(pool)
 
 
-def test_pool_words_are_unique_across_the_pool() -> None:
-    words = [t for name in load_pool() for t in _tokens(name)]
-    assert len(set(words)) == len(words), sorted({w for w in words if words.count(w) > 1})
+def test_names_have_distinct_three_letter_prefixes() -> None:
+    prefixes = [name.lower()[:3] for name in load_pool()]
+    assert len(set(prefixes)) == len(prefixes), sorted(
+        {p for p in prefixes if prefixes.count(p) > 1}
+    )
 
 
-def test_first_words_have_distinct_three_letter_prefixes() -> None:
-    prefixes = [_tokens(name)[0][:3] for name in load_pool()]
-    assert len(set(prefixes)) == len(prefixes)
-
-
-def test_pool_names_are_two_pronounceable_words() -> None:
+def test_pool_names_are_one_short_callsign_word() -> None:
     for name in load_pool():
-        tokens = _tokens(name)
-        assert len(tokens) == 2, name
-        assert name == name.strip()
-        for word in tokens:
-            assert _syllables(word) <= 4, (name, word)
-            assert not re.search(r"(.)\1\1", word), (name, word)
+        assert re.fullmatch(r"[A-Z][a-z]+", name), name
+        assert _syllables(name) <= 3, name
 
 
 def test_pool_avoids_banned_words() -> None:
     for name in load_pool():
-        assert set(_tokens(name)).isdisjoint(BANNED_TOKENS), name
-
-
-def test_each_tech_noun_is_used_once() -> None:
-    nouns = [t for name in load_pool() for t in _tokens(name) if t in TECH_NOUNS]
-    assert len(set(nouns)) == len(nouns), sorted({n for n in nouns if nouns.count(n) > 1})
+        lowered = name.lower()
+        assert lowered not in BANNED_WORDS, name
+        assert not any(word in lowered for word in LAB_MODEL_WORDS), name
 
 
 def test_committed_assignments_are_drawn_from_pool() -> None:

@@ -42,7 +42,7 @@ async def test_assignment_is_persistent_and_stable(engine: AsyncEngine) -> None:
 
 
 async def test_distinct_models_get_distinct_names(engine: AsyncEngine) -> None:
-    # The pool holds 28 names and the YAML reserves 9, so at most 19 new models fit.
+    # The pool holds 34 names and the YAML reserves 9, so at most 25 new models fit.
     keys = [f"xai/model-{i}" for i in range(15)]
     names = [await assign_reporting_name(engine, key) for key in keys]
     assert len(set(names)) == len(names)

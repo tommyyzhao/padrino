@@ -43,13 +43,13 @@ from padrino.mafia2video.validate import narration_seconds, validate_script
 from tests.mafia2video import games
 
 NAMES = {
-    "cc/claude-sonnet-5-5": "Halcyon Array",
-    "cc/claude-haiku-5-5": "Vanta Meridian",
-    "cc/claude-opus-5-5": "Quartz Lantern",
-    "minimax/MiniMax-M3.1-Flash": "Nimbus Forge",
-    "muse/muse-spark-1.3-contributor": "Obsidian Tide",
-    "gcli/grok-4.7": "Helix Tundra",
-    "cx/gpt-6-luna": "Cobalt Sunder",
+    "cc/claude-sonnet-5-5": "Fulcrum",
+    "cc/claude-haiku-5-5": "Firefly",
+    "cc/claude-opus-5-5": "Monolith",
+    "minimax/MiniMax-M3.1-Flash": "Scramble",
+    "muse/muse-spark-1.3-contributor": "Bulldog",
+    "gcli/grok-4.7": "Maverick",
+    "cx/gpt-6-luna": "Envoy",
 }
 RECORDS = {"mafia_win": games.mafia_win, "day1_mafia_lynch": games.day1_mafia_lynch}
 
@@ -205,8 +205,8 @@ def test_reporting_names_speak_but_screen_text_stays_verbatim() -> None:
     line = next(b for b in script.beats if isinstance(b, LineBeat) and "P0" in b.text)
     assert "P0" in line.text  # on-screen text keeps the log's ids
     names = {c.seat: c.name for c in script.cast}
-    assert speakable("P04 voted P06 on R2", names) == "Nimbus Forge voted Helix Tundra on round 2"
-    assert script.cast[0].name == "Halcyon Array"
+    assert speakable("P04 voted P06 on R2", names) == "Scramble voted Maverick on round 2"
+    assert script.cast[0].name == "Fulcrum"
 
 
 def test_timeline_marks_votes_with_direction_and_abstains_and_revealed_set() -> None:
