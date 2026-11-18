@@ -26,8 +26,12 @@ _BATCH = 500
 _SKIP_TABLES = frozenset({"alembic_version"})
 # Seeded with random uuid4 ids per DB (0005_seed_canonical_prompts), so the same
 # canonical row has different PKs across batches. Dedupe on the natural key, then
-# remap PKs and every FK that references the table.
-_NATURAL_KEYS: dict[str, tuple[str, ...]] = {"prompt_versions": ("prompt_hash",)}
+# remap PKs and every FK that references the table. ``reporting_names`` is keyed the
+# same way: every batch DB mints its own row ids for the same canonical_key.
+_NATURAL_KEYS: dict[str, tuple[str, ...]] = {
+    "prompt_versions": ("prompt_hash",),
+    "reporting_names": ("canonical_key",),
+}
 
 
 @dataclass(frozen=True)
@@ -46,12 +50,17 @@ async def _reflect(engine: AsyncEngine) -> sa.MetaData:
 
 
 async def ingest(
-    src_url: str, dst_url: str, *, invalid_reason: str | None = None
+    src_url: str,
+    dst_url: str,
+    *,
+    invalid_reason: str | None = None,
+    revalidate: bool = False,
 ) -> list[TableCount]:
     """Copy every shared table from ``src_url`` into ``dst_url``.
 
     ``invalid_reason`` marks every copied game ``valid_for_stats=false`` with that
-    reason (used for batches that must not feed play statistics).
+    reason (used for batches that must not feed play statistics). Validity is monotonic:
+    a game already invalid stays invalid unless ``revalidate`` is set.
     """
     if src_url == dst_url:
         raise ValueError("source and destination must differ")
@@ -91,6 +100,16 @@ async def ingest(
                     for fk in src_t.foreign_keys
                     if fk.column.table.name in _NATURAL_KEYS
                 ]
+                name_owner: dict[Any, Any] = {}
+                if name == "reporting_names":
+                    name_owner = {
+                        r[0]: r[1]
+                        for r in (
+                            await dconn.execute(
+                                sa.select(table.c.reporting_name, table.c.canonical_key)
+                            )
+                        ).tuples()
+                    }
                 src_pks: set[tuple[Any, ...]] = set()
                 remapped_pks: set[tuple[Any, ...]] = set()
                 source_rows = 0
@@ -115,6 +134,16 @@ async def ingest(
                                     remapped_pks.add(key)
                                     continue
                                 by_natural[nk] = key[0]
+                            if name == "reporting_names":
+                                holder = name_owner.get(row["reporting_name"])
+                                if holder is not None and holder != row["canonical_key"]:
+                                    raise ValueError(
+                                        f"reporting name {row['reporting_name']!r} is held by "
+                                        f"{holder!r} in the destination but by "
+                                        f"{row['canonical_key']!r} in the source; reconcile "
+                                        "the batch names before ingesting"
+                                    )
+                                name_owner[row["reporting_name"]] = row["canonical_key"]
                             fresh.append(row)
                             existing.add(key)
                         if fresh:
@@ -130,7 +159,9 @@ async def ingest(
                 counts.append(TableCount(name, source_rows, inserted, matched))
 
             if copied_games:
-                await _apply_validity(dconn, dst_md, sorted(copied_games, key=str), invalid_reason)
+                await _apply_validity(
+                    dconn, dst_md, sorted(copied_games, key=str), invalid_reason, revalidate
+                )
 
         await _backfill_reporting_names(dst, dst_md)
         return counts
@@ -158,18 +189,30 @@ def _invalid_reason(
 
 
 async def _apply_validity(
-    dconn: AsyncConnection, md: sa.MetaData, ids: list[Any], batch_reason: str | None
+    dconn: AsyncConnection,
+    md: sa.MetaData,
+    ids: list[Any],
+    batch_reason: str | None,
+    revalidate: bool = False,
 ) -> None:
-    """Set ``valid_for_stats`` and ``valid_for_stats_reason`` on the copied games."""
+    """Set ``valid_for_stats`` and ``valid_for_stats_reason`` on the copied games.
+
+    Monotonic: a game already invalid is never flipped back to valid (a re-run without
+    ``--invalid-reason``, or manual curation, must not re-admit an excluded batch)
+    unless ``revalidate`` is set.
+    """
     games_t = md.tables["games"]
     events_t = md.tables["game_events"]
     for start in range(0, len(ids), _BATCH):
         chunk = ids[start : start + _BATCH]
         games = (
             await dconn.execute(
-                sa.select(games_t.c.id, games_t.c.status, games_t.c.last_error_kind).where(
-                    games_t.c.id.in_(chunk)
-                )
+                sa.select(
+                    games_t.c.id,
+                    games_t.c.status,
+                    games_t.c.last_error_kind,
+                    games_t.c.valid_for_stats,
+                ).where(games_t.c.id.in_(chunk))
             )
         ).all()
         terminated = set(
@@ -182,8 +225,10 @@ async def _apply_validity(
             ).scalars()
         )
         by_reason: dict[str | None, list[Any]] = {}
-        for game_id, status, failure_kind in games:
+        for game_id, status, failure_kind, was_valid in games:
             reason = _invalid_reason(status, failure_kind, game_id in terminated, batch_reason)
+            if reason is None and not was_valid and not revalidate:
+                continue
             by_reason.setdefault(reason, []).append(game_id)
         for reason, reason_ids in by_reason.items():
             await dconn.execute(
@@ -208,6 +253,12 @@ async def _backfill_reporting_names(dst: AsyncEngine, md: sa.MetaData) -> None:
         key = canonical_model_key(provider, model_name)
         await assign_reporting_name(dst, key)
         async with dst.begin() as conn:
+            # The match_performances view joins reporting_names on this column.
+            await conn.execute(
+                mc.update()
+                .where(mc.c.id == config_id, mc.c.canonical_key.is_(None))
+                .values(canonical_key=key)
+            )
             await conn.execute(
                 rn.update()
                 .where(rn.c.canonical_key == key, rn.c.model_config_id.is_(None))

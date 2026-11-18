@@ -449,6 +449,80 @@ async def test_unresponsive_seat_fails_the_game_naming_only_the_seat_number(
         await engine.dispose()
 
 
+async def test_param_rejected_is_named_with_seat_and_model(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'rejected.db'}"
+    scripted = _scripted_factory({})
+
+    class SeatThreeRejectsTemperature:
+        async def complete(self, observation: Observation) -> AdapterResult:
+            result = await scripted.complete(observation)
+            if observation.you.player_id != "P03":
+                return result
+            fields = {**dict(result), "status": "exhausted"}
+            fields["failure_reason"] = "param_rejected:temperature"
+            return AdapterResult.model_construct(**fields)
+
+    with pytest.raises(ShowcaseError) as error:
+        await run_showcase(
+            ROSTER,
+            db_url=db_url,
+            seed=SEED,
+            adapter_factory=lambda _: SeatThreeRejectsTemperature(),
+            use_seat_names=False,
+        )
+    message = str(error.value) + capsys.readouterr().out
+    assert "param_rejected:temperature" in message
+    assert "P03" in message
+    assert ROSTER[2] in message
+    assert "stopped responding" not in message
+    engine = create_engine(db_url)
+    try:
+        async with create_session_factory(engine)() as session:
+            game = (await session.execute(select(Game))).scalar_one()
+            assert game.status == GAME_STATUS_FAILED
+            assert game.last_error_kind == "param_rejected"
+            assert game.last_error is not None
+            assert "param_rejected:temperature" in game.last_error
+    finally:
+        await engine.dispose()
+
+
+async def test_preflight_sends_the_sampling_params_the_game_sends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from padrino import showcase
+
+    sent: dict[str, Any] = {}
+
+    async def completion(**kwargs: Any) -> Any:
+        sent.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(litellm, "acompletion", completion)
+    await showcase._preflight_call(
+        "p/m", base_url="http://127.0.0.1:4000/v1", api_key="k", timeout_s=1.0
+    )
+    assert sent["temperature"] == mini7_v1.TEMPERATURE
+    assert sent["top_p"] == mini7_v1.TOP_P
+    assert sent["max_tokens"] == showcase.DEFAULT_MAX_TOKENS
+
+
+async def test_preflight_names_a_rejected_sampling_param() -> None:
+    from padrino import showcase
+
+    async def call(slug: str) -> None:
+        raise litellm.exceptions.UnsupportedParamsError(
+            message="gpt: temperature is not supported for this model",
+            llm_provider="openai",
+            model=slug,
+        )
+
+    with pytest.raises(ShowcaseError, match=r"p/m \(param_rejected:temperature\)"):
+        await showcase._preflight(["p/m"], call)
+
+
 async def test_unmappable_slug_fails_naming_the_model(tmp_path: Path) -> None:
     roster = ["zz/unknown-model", *ROSTER[1:]]
     with pytest.raises(ShowcaseError, match="zz/unknown-model"):

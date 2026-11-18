@@ -42,7 +42,8 @@ async def test_assignment_is_persistent_and_stable(engine: AsyncEngine) -> None:
 
 
 async def test_distinct_models_get_distinct_names(engine: AsyncEngine) -> None:
-    keys = [f"xai/model-{i}" for i in range(20)]
+    # The pool holds 28 names and the YAML reserves 9, so at most 19 new models fit.
+    keys = [f"xai/model-{i}" for i in range(15)]
     names = [await assign_reporting_name(engine, key) for key in keys]
     assert len(set(names)) == len(names)
 
@@ -52,3 +53,41 @@ async def test_existing_assignment_survives_pool_change(engine: AsyncEngine) -> 
     stored = await assign_reporting_name(engine, "anthropic/sonnet-x")
     listed = dict(await list_reporting_names(engine))
     assert listed["anthropic/sonnet-x"] == stored
+
+
+async def test_new_model_never_takes_a_name_the_yaml_commits_to_another(
+    engine: AsyncEngine,
+) -> None:
+    from padrino.reporting.names import load_assignments, propose_name
+
+    committed = load_assignments()
+    pool = load_pool()
+    # Find a new key whose first-choice name is committed to a YAML model.
+    key = next(
+        k
+        for k in (f"deepseek/collide-{i}" for i in range(2000))
+        if propose_name(k, pool, taken=set()) in set(committed.values())
+    )
+    first = await assign_reporting_name(engine, key)
+    assert first not in set(committed.values())
+    # Every committed model can still claim its own name afterwards.
+    for yaml_key, yaml_name in committed.items():
+        assert await assign_reporting_name(engine, yaml_key) == yaml_name
+
+
+async def test_taken_name_conflict_is_a_clear_error(engine: AsyncEngine) -> None:
+    from sqlalchemy import text
+
+    from padrino.reporting.names import load_assignments
+
+    committed = next(iter(load_assignments().items()))
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO reporting_names (id, canonical_key, reporting_name, created_at)"
+                " VALUES ('00000000000000000000000000000001', 'zz/squatter', :name, CURRENT_TIMESTAMP)"
+            ),
+            {"name": committed[1]},
+        )
+    with pytest.raises(ValueError, match="already held by 'zz/squatter'"):
+        await assign_reporting_name(engine, committed[0])

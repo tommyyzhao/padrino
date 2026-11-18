@@ -1095,8 +1095,14 @@ def game_reap_orphans(
         "--apply",
         help="Mark orphans FAILED with last_error_kind=orphaned. Default is dry-run.",
     ),
+    stale_minutes: int = typer.Option(
+        60,
+        "--stale-minutes",
+        min=1,
+        help="Only reap games whose last event is older than this (showcase holds no lease).",
+    ),
 ) -> None:
-    """List RUNNING games with no GameTerminated and no live lease."""
+    """List RUNNING games with no GameTerminated, no live lease and no recent event."""
     from datetime import UTC, datetime
 
     from padrino.db.base import create_engine, create_session_factory
@@ -1108,7 +1114,9 @@ def game_reap_orphans(
         try:
             factory = create_session_factory(engine)
             async with factory() as session, session.begin():
-                reports = await reap_orphans(session, now=datetime.now(UTC), apply=apply)
+                reports = await reap_orphans(
+                    session, now=datetime.now(UTC), apply=apply, stale_minutes=stale_minutes
+                )
             return [f"{r.game_id}\t{r.last_event_type or '-'}" for r in reports]
         finally:
             await engine.dispose()
@@ -1131,11 +1139,16 @@ def ingest_batch(
         "--invalid-reason",
         help="Mark every copied game valid_for_stats=false with this reason.",
     ),
+    revalidate: bool = typer.Option(
+        False,
+        "--revalidate",
+        help="Allow games already marked invalid to become valid again (default: stay invalid).",
+    ),
 ) -> None:
     """Idempotently copy one batch DB into the central ledger DB."""
     from padrino.ops.ingest import ingest
 
-    counts = asyncio.run(ingest(src, dst, invalid_reason=invalid_reason))
+    counts = asyncio.run(ingest(src, dst, invalid_reason=invalid_reason, revalidate=revalidate))
     for c in counts:
         typer.echo(f"{c.table}\tsource={c.source_rows}\tinserted={c.inserted}\tmatched={c.matched}")
 

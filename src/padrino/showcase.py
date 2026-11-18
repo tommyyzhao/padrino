@@ -33,6 +33,7 @@ from padrino.gauntlets.heterogeneous import build_heterogeneous_adapter
 from padrino.gauntlets.tournament import project_agent_build
 from padrino.llm.adapter import AgentBuild as RuntimeBuild
 from padrino.llm.adapter import LlmAdapter, ProviderNoContestError
+from padrino.llm.litellm_adapter import _failure_reason
 from padrino.llm.prompts import (
     CANONICAL_RESPONSE_SCHEMA,
     canonical_prompts_by_role,
@@ -139,6 +140,19 @@ def _showcase_prompts(language: str | None) -> Mapping[Role, str]:
     return {role: text + suffix for role, text in prompts.items()}
 
 
+_PARAM_REJECTED = "param_rejected:"
+
+
+def _sampling_params() -> dict[str, float | int]:
+    """The inference params a showcase game sends; preflight sends the same ones."""
+    ruleset = get_ruleset("mini7_v1")
+    return {
+        "max_tokens": DEFAULT_MAX_TOKENS,
+        "temperature": ruleset.TEMPERATURE,
+        "top_p": ruleset.TOP_P,
+    }
+
+
 async def _preflight_call(slug: str, *, base_url: str, api_key: str, timeout_s: float) -> None:
     """One bounded call on the same litellm/gateway route games use; any answer is success.
 
@@ -156,7 +170,7 @@ async def _preflight_call(slug: str, *, base_url: str, api_key: str, timeout_s: 
                         {"role": "system", "content": "You are a connectivity check."},
                         {"role": "user", "content": PREFLIGHT_PROMPT},
                     ],
-                    max_tokens=DEFAULT_MAX_TOKENS,
+                    **_sampling_params(),
                     timeout=timeout_s,
                     max_retries=0,
                     api_base=base_url,
@@ -172,12 +186,20 @@ async def _preflight_call(slug: str, *, base_url: str, api_key: str, timeout_s: 
             await asyncio.sleep(PREFLIGHT_BACKOFF_S * 2**attempt)
 
 
+def _preflight_cause(exc: BaseException) -> str:
+    """Fixed token for a failed probe; a rejected sampling param is named, never provider text."""
+    if isinstance(exc, TimeoutError | litellm.exceptions.Timeout):
+        return "timeout"
+    reason = _failure_reason(exc, sent=_sampling_params())
+    return reason if reason.startswith(_PARAM_REJECTED) else "error"
+
+
 async def _preflight(models: Sequence[str], call: Preflight) -> None:
     """Probe each distinct slug concurrently; name every failing slug, never the cause text."""
     slugs = list(dict.fromkeys(models))
     results = await asyncio.gather(*(call(slug) for slug in slugs), return_exceptions=True)
     failed = [
-        f"{slug} ({'timeout' if isinstance(r, TimeoutError | litellm.exceptions.Timeout) else 'error'})"
+        f"{slug} ({_preflight_cause(r)})"
         for slug, r in zip(slugs, results, strict=True)
         if isinstance(r, BaseException)
     ]
@@ -201,6 +223,7 @@ async def _seed_builds(
     base_url: str,
     key_ref: str,
     adapter_version: str = ADAPTER_VERSION,
+    canonical_keys: Mapping[str, str] | None = None,
 ) -> dict[str, uuid.UUID]:
     provider = (
         await session.execute(
@@ -265,6 +288,9 @@ async def _seed_builds(
             )
             session.add(model)
             await session.flush()
+        if canonical_keys is not None and model.canonical_key is None:
+            # The ledger view joins reporting_names on this; one lab map (reporting/names.py).
+            model.canonical_key = canonical_keys[slug]
         build = (
             await session.execute(
                 select(AgentBuild)
@@ -394,12 +420,29 @@ def load_batch_game(plan_path: Path, game_index: int) -> tuple[list[str], str]:
     return seats, seed
 
 
-async def _seat_names(engine: AsyncEngine, models: Sequence[str]) -> dict[str, str]:
+def _seat_slug(models: Sequence[str], seat: str | None) -> str | None:
+    """Model slug at seat ``P0N`` (showcase seats are ``models`` in order), else None."""
+    if seat is None or not re.fullmatch(r"P\d{2}", seat):
+        return None
+    index = int(seat[1:]) - 1
+    return models[index] if 0 <= index < len(models) else None
+
+
+def _canonical_keys(models: Sequence[str]) -> dict[str, str]:
+    """Map each slug to its canonical model key; an unmappable slug fails before any spend."""
+    try:
+        return {slug: canonical_model_key("gateway", slug) for slug in models}
+    except ValueError as exc:
+        raise ShowcaseError(str(exc)) from None
+
+
+async def _seat_names(
+    engine: AsyncEngine, models: Sequence[str], keys: Mapping[str, str]
+) -> dict[str, str]:
     """Map each seat id to its registry reporting name, one per model slug."""
     names: dict[str, str] = {}
     for index, slug in enumerate(models):
-        key = canonical_model_key("gateway", slug)
-        names[f"P{index + 1:02d}"] = await assign_reporting_name(engine, key)
+        names[f"P{index + 1:02d}"] = await assign_reporting_name(engine, keys[slug])
     return names
 
 
@@ -437,6 +480,7 @@ async def run_showcase(
         async def preflight(slug: str) -> None:
             await _preflight_call(slug, base_url=base_url, api_key=api_key, timeout_s=timeout_s)
 
+    keys = _canonical_keys(models)
     if preflight is not None:
         await _preflight(models, preflight)
     adapter_version = ADAPTER_VERSION if language is None else f"{ADAPTER_VERSION}+lang={language}"
@@ -450,7 +494,7 @@ async def run_showcase(
     session_factory = create_session_factory(engine)
     game_id: uuid.UUID | None = None
     try:
-        seat_names = await _seat_names(engine, models) if use_seat_names else None
+        seat_names = await _seat_names(engine, models, keys) if use_seat_names else None
     except ValueError as exc:
         await engine.dispose()
         raise ShowcaseError(str(exc)) from None
@@ -462,6 +506,7 @@ async def run_showcase(
                 base_url=base_url,
                 key_ref=key_ref,
                 adapter_version=adapter_version,
+                canonical_keys=keys,
             )
             game = await games_repo.create(
                 session, ruleset_id="mini7_v1", game_seed=game_seed, status=GAME_STATUS_RUNNING
@@ -541,13 +586,24 @@ async def run_showcase(
         print(json.dumps(summary, sort_keys=True), flush=True)
         return summary
     except Exception as exc:
-        # Name the unresponsive seat number only; never the model or provider behind it.
+        # Name the failing seat number only, never the model or provider behind an AFK seat.
+        # A rejected sampling param is an operator config error: name param, seat and model.
         unresponsive = exc.seat if isinstance(exc, ProviderNoContestError) else None
-        detail = (
-            f"seat {unresponsive} stopped responding"
-            if unresponsive is not None
-            else "Showcase execution failed"
+        rejected = (
+            exc.reason
+            if isinstance(exc, ProviderNoContestError)
+            and re.fullmatch(r"param_rejected:[a-z_]+", exc.reason)
+            else None
         )
+        if rejected is not None:
+            seat_slug = _seat_slug(models, unresponsive)
+            where = "" if unresponsive is None else f" by seat {unresponsive}"
+            detail = f"{rejected}{where}" + (f" ({seat_slug})" if seat_slug else "")
+            error_kind = "param_rejected"
+        elif unresponsive is not None:
+            detail, error_kind = f"seat {unresponsive} stopped responding", "seat_unresponsive"
+        else:
+            detail, error_kind = "Showcase execution failed", "showcase_failed"
         if game_id is not None:
             async with session_factory() as session, session.begin():
                 failed_game = await games_repo.mark_failed(
@@ -555,9 +611,7 @@ async def run_showcase(
                     game_id,
                     completed_at=datetime.now(UTC),
                     last_error=detail,
-                    last_error_kind="seat_unresponsive"
-                    if unresponsive is not None
-                    else "showcase_failed",
+                    last_error_kind=error_kind,
                 )
                 if failed_game is not None:
                     failed_game.is_broadcastable = False

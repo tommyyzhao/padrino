@@ -310,6 +310,11 @@ def test_factcheck_malformed_or_missing_reply_is_never_a_pass() -> None:
         '{"issues": []}',
         '{"problems": "none"}',
         "[]",
+        '{"problems": ["Seat P03 never voted"]}',
+        '{"problems": [["x"]]}',
+        '{"problems": [{"beat": "b", "why": "w"}]}',
+        '{"problems": [{"beat": "b", "sentence": "s"}]}',
+        '{"problems": [{"beat": "b", "sentence": "s", "why": "w"}, "stray"]}',
     ):
         with pytest.raises(FactCheckError):
             parse_factcheck(bad)

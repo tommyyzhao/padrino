@@ -416,6 +416,13 @@ async def _append_event_row(
         prev_event_hash=stored.prev_event_hash,
         event_hash=stored.event_hash,
     )
+    if body["event_type"] == "PlayerEliminated":
+        await games_repo.mark_seat_eliminated(
+            session,
+            game_id=persistence.game_id,
+            public_player_id=body["payload"]["public_player_id"],
+            phase=body["phase"],
+        )
 
 
 @asynccontextmanager

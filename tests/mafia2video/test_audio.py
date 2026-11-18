@@ -240,6 +240,28 @@ def test_one_model_per_film_and_no_cross_model_cache_hit(tmp_path: Path) -> None
         synthesize([_spec()], tmp_path / "a", models=("m-b",), pool=KeyPool(["k"]), **kw)
 
 
+def test_cached_clip_without_sidecar_is_unverified_and_blocks_shipping(tmp_path: Path) -> None:
+    from padrino.mafia2video.tts import assert_shippable, cache_key
+
+    tone = np.concatenate([_tone(1.2), np.zeros((SR // 2, 1), np.float32)])
+    spec = _spec()
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    clip = cache / f"{cache_key('m-a', spec.voice, spec.style, spec.text)}.wav"
+    clip.write_bytes(wav_bytes(tone, SR))
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: _tts_ok(wav_bytes(tone, SR))))
+    synthesize(
+        [spec], tmp_path / "out", models=("m-a",), cache_dir=cache, qa=False, client=client,
+        pool=KeyPool(["k"]),
+    )  # fmt: skip
+    report = json.loads((tmp_path / "out" / "tts-report.json").read_text())
+    assert report["c1"]["cache_hit"] is True
+    assert report["c1"]["qa"] == "unverified"
+    with pytest.raises(TTSError, match="blocked by QA"):
+        assert_shippable(tmp_path / "out")
+    assert_shippable(tmp_path / "out", allow_unverified=True)
+
+
 def test_flagged_clip_never_ships(tmp_path: Path) -> None:
     from padrino.mafia2video.tts import assert_shippable
 

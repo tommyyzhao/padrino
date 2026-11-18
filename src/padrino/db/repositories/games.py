@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from padrino.db.game_status import (
@@ -264,6 +264,21 @@ async def add_seat(
     session.add(seat)
     await session.flush()
     return seat
+
+
+async def mark_seat_eliminated(
+    session: AsyncSession, *, game_id: uuid.UUID, public_player_id: str, phase: str
+) -> None:
+    """Mirror a ``PlayerEliminated`` event onto the seat row (first death wins)."""
+    await session.execute(
+        update(GameSeat)
+        .where(
+            GameSeat.game_id == game_id,
+            GameSeat.public_player_id == public_player_id,
+            GameSeat.death_phase.is_(None),
+        )
+        .values(alive=False, death_phase=phase)
+    )
 
 
 async def list_seats(

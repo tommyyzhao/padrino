@@ -154,7 +154,52 @@ async def test_game_seats_match_roles_assigned_payload(
         assert seat.role == entry["role"]
         assert seat.faction == entry["faction"]
         assert seat.agent_build_id == builds_by_seat[entry["public_player_id"]]
-        assert seat.alive is True
+
+
+async def test_eliminated_seats_are_mirrored_onto_game_seats(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Every PlayerEliminated event flips its seat to dead with the event's phase."""
+    game_id, builds_by_seat = await _seed_setup(session_factory, hash_prefix="us049-dead")
+    mafia, town, doctor, detective = _split_factions()
+    script = make_town_win_script(
+        mafia_ids=mafia, town_ids=town, doctor_id=doctor, detective_id=detective
+    )
+    await run_game(
+        GameConfig(game_id="G-SEATS-DEAD", game_seed=_GAME_SEED, timeout_s=1.0),
+        DeterministicMockAdapter(script),
+        ranked=False,
+        persistence=GamePersistence(
+            session_factory=session_factory, game_id=game_id, agent_builds=builds_by_seat
+        ),
+    )
+
+    async with session_factory() as session:
+        deaths = {
+            e.payload["public_player_id"]: e.phase
+            for e in (
+                await session.execute(
+                    select(GameEvent).where(
+                        GameEvent.game_id == game_id, GameEvent.event_type == "PlayerEliminated"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        }
+        seats = (
+            (await session.execute(select(GameSeat).where(GameSeat.game_id == game_id)))
+            .scalars()
+            .all()
+        )
+    assert deaths  # the scripted town win eliminates the mafia
+    for seat in seats:
+        if seat.public_player_id in deaths:
+            assert seat.alive is False
+            assert seat.death_phase == deaths[seat.public_player_id]
+        else:
+            assert seat.alive is True
+            assert seat.death_phase is None
 
 
 async def test_seats_skipped_when_agent_builds_missing_a_seat(

@@ -185,10 +185,12 @@ def parse_factcheck(reply: str) -> list[str]:
     problems = data.get("problems") if isinstance(data, dict) else None
     if not isinstance(problems, list):
         raise FactCheckError("fact-check reply is not JSON with a 'problems' list; unverified")
+    # A dropped item would read as a clean pass, so any unusable item makes the reply unverified.
+    if not all(isinstance(p, dict) and p.get("sentence") and p.get("why") for p in problems):
+        raise FactCheckError("fact-check problem item lacks sentence/why; unverified")
     return [
         f"fact-check [{p.get('beat')}]: {p.get('sentence')!r} -- {p.get('why')} Fix: {p.get('fix')}"
         for p in problems
-        if isinstance(p, dict)
     ]
 
 

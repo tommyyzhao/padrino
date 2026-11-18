@@ -40,6 +40,17 @@ async def _stored_name(engine: AsyncEngine, canonical_key: str) -> str | None:
     return None if row is None else str(row[0])
 
 
+async def _name_owner(engine: AsyncEngine, name: str) -> str | None:
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text("SELECT canonical_key FROM reporting_names WHERE reporting_name = :name"),
+                {"name": name},
+            )
+        ).first()
+    return None if row is None else str(row[0])
+
+
 async def _store(engine: AsyncEngine, canonical_key: str, name: str) -> str:
     """Insert ``canonical_key -> name``; return the stored name, which wins any race."""
     try:
@@ -56,7 +67,10 @@ async def _store(engine: AsyncEngine, canonical_key: str, name: str) -> str:
         # Lost a race on canonical_key or reporting_name; the stored row is authoritative.
         winner = await _stored_name(engine, canonical_key)
         if winner is None:
-            raise
+            owner = await _name_owner(engine, name)
+            raise ValueError(
+                f"reporting name {name!r} for {canonical_key!r} is already held by {owner!r}"
+            ) from None
         return winner
     return name
 
@@ -81,6 +95,9 @@ async def assign_reporting_name(engine: AsyncEngine, canonical_key: str) -> str:
                 await conn.execute(text("SELECT reporting_name FROM reporting_names"))
             ).all()
         }
+    # Names committed to other models are reserved even before their rows exist, so a new
+    # model never takes a name a YAML-committed model will need.
+    taken |= set(load_assignments().values())
     return await _store(
         engine, canonical_key, propose_name(canonical_key, load_pool(), taken=taken)
     )

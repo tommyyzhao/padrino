@@ -706,7 +706,12 @@ def synthesize(
         ck = cache / f"{cache_key(model, voice, style, text)}.wav"  # this film's model only
         if ck.exists():
             meta_p = ck.with_suffix(".json")
-            meta = json.loads(meta_p.read_text()) if meta_p.exists() else {"model": model}
+            # No sidecar means the clip's QA outcome is unknown (crash between wav and json).
+            meta = (
+                json.loads(meta_p.read_text())
+                if meta_p.exists()
+                else {"model": model, "qa": "unverified"}
+            )
             if meta.get("qa") != "flagged" and meta.get("model", model) == model:
                 data, _ = read_wav(ck)
                 return data, {**meta, "cache_hit": True}

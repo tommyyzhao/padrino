@@ -24,19 +24,10 @@ def _winner_expr(dialect: str) -> str:
     return "json_extract(g.terminal_result, '$.winner')"
 
 
-def _lab_key_expr() -> str:
-    # Mirrors reporting/names.py canonical_model_key: routing prefix -> lab, model id lowercased.
-    # Unknown prefixes yield NULL here; ingest already fails loudly before such a row lands.
-    m = "mc.model_name"
-    return (
-        "CASE"
-        f" WHEN {m} LIKE 'cc/%' THEN 'anthropic/' || lower(substr({m}, 4))"
-        f" WHEN {m} LIKE 'cx/%' THEN 'openai/' || lower(substr({m}, 4))"
-        f" WHEN {m} LIKE 'gcli/%' THEN 'xai/' || lower(substr({m}, 6))"
-        f" WHEN {m} LIKE 'minimax/%' THEN 'minimax/' || lower(substr({m}, 9))"
-        f" WHEN {m} LIKE 'muse/%' THEN 'meta/' || lower(substr({m}, 6))"
-        " ELSE NULL END"
-    )
+def _eliminated_pid_expr(dialect: str) -> str:
+    if dialect == "postgresql":
+        return "(e.payload ->> 'public_player_id')"
+    return "json_extract(e.payload, '$.public_player_id')"
 
 
 def _view_sql(dialect: str) -> str:
@@ -44,6 +35,12 @@ def _view_sql(dialect: str) -> str:
     # SERIAL_KILLER and JESTER seats therefore only count as win when the winner
     # label matches them exactly. Revisit when those factions get a dedicated win rule.
     winner = _winner_expr(dialect)
+    # Seat liveness is derived from PlayerEliminated events (the log is the truth, and it
+    # covers batches written before the runner mirrored deaths onto game_seats).
+    eliminated = (
+        "FROM game_events e WHERE e.game_id = s.game_id AND e.event_type = 'PlayerEliminated'"
+        f" AND {_eliminated_pid_expr(dialect)} = s.public_player_id"
+    )
     return f"""
 CREATE VIEW match_performances AS
 SELECT
@@ -53,11 +50,11 @@ SELECT
     g.status AS game_status,
     g.ruleset_id AS ruleset_id,
     rn.reporting_name AS reporting_name,
-    {_lab_key_expr()} AS model_key,
+    mc.canonical_key AS model_key,
     s.role AS role,
     s.faction AS faction,
-    s.alive AS survived,
-    s.death_phase AS death_phase,
+    NOT EXISTS (SELECT 1 {eliminated}) AS survived,
+    (SELECT e.phase {eliminated} ORDER BY e.sequence LIMIT 1) AS death_phase,
     g.valid_for_stats AS valid_for_stats,
     CASE
         WHEN g.status = 'FAILED' AND g.last_error_kind = 'provider_no_contest' THEN 'no_contest'
@@ -71,8 +68,7 @@ FROM game_seats s
 JOIN games g ON g.id = s.game_id
 LEFT JOIN agent_builds ab ON ab.id = s.agent_build_id
 LEFT JOIN model_configs mc ON mc.id = ab.model_config_id
-LEFT JOIN model_providers p ON p.id = mc.provider_id
-LEFT JOIN reporting_names rn ON rn.canonical_key = {_lab_key_expr()}
+LEFT JOIN reporting_names rn ON rn.canonical_key = mc.canonical_key
 """
 
 
@@ -91,6 +87,10 @@ def upgrade() -> None:
         ),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
     )
+
+    # One source of truth for the lab map is reporting/names.py; writers store its output here
+    # (showcase on seed, ingest on backfill) and the view joins on it.
+    op.add_column("model_configs", sa.Column("canonical_key", sa.String(), nullable=True))
 
     op.add_column("games", sa.Column("git_sha", sa.String(), nullable=True))
     op.add_column("games", sa.Column("git_dirty", sa.Boolean(), nullable=True))
@@ -116,6 +116,8 @@ def downgrade() -> None:
     op.drop_column("game_seats", "served_model")
     op.drop_column("game_seats", "reasoning_effort")
     op.drop_column("game_seats", "params_sent")
+
+    op.drop_column("model_configs", "canonical_key")
 
     op.drop_column("games", "valid_for_stats_reason")
     op.drop_column("games", "valid_for_stats")

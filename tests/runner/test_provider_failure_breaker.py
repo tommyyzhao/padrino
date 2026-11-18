@@ -302,21 +302,20 @@ async def test_cancelled_call_still_leaves_a_row(
     assert rows[0].cost_usd is None
 
 
-@pytest.mark.parametrize("reason", ["PARAM_REJECTED", "param_rejected:temperature"])
-async def test_param_rejected_fails_the_game_loudly_instead_of_coercing(reason: str) -> None:
+@pytest.mark.parametrize("param", ["temperature", "top_p"])
+async def test_param_rejected_fails_the_game_loudly_instead_of_coercing(param: str) -> None:
     class _Rejecting(_FlakySeatAdapter):
         async def complete(self, observation: Observation) -> AdapterResult:
             result = await DeterministicMockAdapter.complete(self._inner, observation)
             if observation.you.player_id != self._bad:
                 return result
-            # model_construct: the vocabulary is widened by the adapter lane; the runner
-            # only reads the ``param_rejected:`` prefix.
+            # model_construct: the runner only reads the ``param_rejected:`` prefix.
             fields = {**dict(result), "status": "exhausted"}
-            fields["failure_reason"] = "param_rejected:temperature"
+            fields["failure_reason"] = f"param_rejected:{param}"
             return AdapterResult.model_construct(**fields)
 
     adapter = _Rejecting("P01", lambda _n: True)
     with pytest.raises(ProviderNoContestError) as raised:
         await run_game(_config(), adapter, ranked=False)
-    assert raised.value.reason == "param_rejected:temperature"
+    assert raised.value.reason == f"param_rejected:{param}"
     assert raised.value.seat == "P01"
