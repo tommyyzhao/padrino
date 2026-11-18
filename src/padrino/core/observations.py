@@ -23,12 +23,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from padrino.core.engine.event_log import EventLog
 from padrino.core.engine.legal_actions import LegalActions, legal_actions_for
 from padrino.core.engine.state import GameState, Phase, Seat
 from padrino.core.enums import Faction, PhaseKind, Role
+from padrino.core.seat_names import names_from_state, rename_seat_ids
 
 
 class Ruleset(Protocol):
@@ -60,6 +61,18 @@ class DeadPlayerInfo(BaseModel):
     player_id: str
     day_or_night: str
     cause: str
+    # Only set when the ruleset flips roles on death (mini7_v2); omitted from the
+    # serialized observation otherwise so v1 prompts stay byte-identical.
+    role: Role | None = None
+    faction: Faction | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unrevealed(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        for key in ("role", "faction"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class EventEntry(BaseModel):
@@ -155,6 +168,24 @@ class Observation(BaseModel):
     #: mode (fail closed); a tuple of :class:`SeatIdentity` (possibly empty) in
     #: TRANSPARENT mode. Never carries another seat's role/faction.
     identity_disclosure: tuple[SeatIdentity, ...] | None = None
+    #: NOMINATION_TRIAL rulesets: the seat on trial during DEFENSE / TRIAL_VOTE.
+    #: Omitted from the serialized observation when None (every plurality game).
+    accused: str | None = None
+    #: In-game display names (``{public_player_id: name}``) when the game carries
+    #: them. Never serialized itself; it only renames seat ids in the output, so
+    #: the Python attributes keep engine ids and an unnamed game serializes
+    #: byte-identically to before.
+    seat_names: dict[str, str] | None = Field(default=None, exclude=True)
+
+    @model_serializer(mode="wrap")
+    def _render(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.accused is None:
+            data.pop("accused", None)
+        if self.seat_names:
+            renamed: dict[str, Any] = rename_seat_ids(data, self.seat_names)
+            return renamed
+        return data
 
 
 def format_phase_id(phase: Phase) -> str:
@@ -170,6 +201,12 @@ def format_phase_id(phase: Phase) -> str:
         return f"DAY_{phase.day}_DISCUSSION_ROUND_{phase.round}"
     if kind is PhaseKind.DAY_VOTE:
         return f"DAY_{phase.day}_VOTE"
+    if kind is PhaseKind.DAY_NOMINATION:
+        return f"DAY_{phase.day}_NOMINATION"
+    if kind is PhaseKind.DAY_DEFENSE:
+        return f"DAY_{phase.day}_DEFENSE"
+    if kind is PhaseKind.DAY_TRIAL_VOTE:
+        return f"DAY_{phase.day}_TRIAL_VOTE"
     if kind is PhaseKind.NIGHT_MAFIA_DISCUSSION:
         return f"NIGHT_{phase.day}_MAFIA_DISCUSSION"
     if kind is PhaseKind.NIGHT_ACTIONS:
@@ -186,7 +223,8 @@ def build_observation(
 ) -> Observation:
     """Build the per-seat observation for ``state.current_phase``."""
     alive_players = tuple(s.public_player_id for s in state.seats if s.alive)
-    dead_players = _dead_players(event_log)
+    reveal = bool(getattr(ruleset, "REVEAL_ROLE_ON_DEATH", False))
+    dead_players = _dead_players(event_log, reveal)
     public_events, private_events = _filter_events(state, seat, event_log, ruleset)
 
     you = YouInfo(
@@ -245,6 +283,8 @@ def build_observation(
         previous_protected_target=previous_protected_target,
         inspection_history=inspection_history,
         role_feedback=_role_feedback(seat, event_log),
+        accused=state.accused,
+        seat_names=names_from_state(state) or None,
     )
 
 
@@ -285,14 +325,19 @@ def build_observation_for_mode(
     return base.model_copy(update={"identity_disclosure": disclosure})
 
 
-def _entry_from_stored(stored_body: dict[str, Any], sequence: int) -> EventEntry:
+def _entry_from_stored(
+    stored_body: dict[str, Any], sequence: int, reveal_role_on_death: bool = False
+) -> EventEntry:
     event_type = stored_body["event_type"]
     payload = stored_body.get("payload", {})
     # PRD §6.1 / line 476: role and faction are never revealed publicly
     # except via game outcomes. PlayerEliminated stores them on the chain for
-    # transcript and replay, but the LLM-visible projection must strip them.
-    if event_type == "PlayerEliminated":
-        payload = {k: v for k, v in payload.items() if k not in {"role", "faction"}}
+    # transcript and replay, but the LLM-visible projection must strip them
+    # unless the ruleset flips roles on death (mini7_v2).
+    if event_type == "PlayerEliminated" and not reveal_role_on_death:
+        payload = {
+            k: v for k, v in payload.items() if k not in {"role", "faction", "role_revealed"}
+        }
     return EventEntry(
         sequence=sequence,
         phase=stored_body["phase"],
@@ -308,6 +353,7 @@ def _filter_events(
     event_log: EventLog,
     ruleset: Ruleset,
 ) -> tuple[tuple[EventEntry, ...], tuple[EventEntry, ...]]:
+    reveal = bool(getattr(ruleset, "REVEAL_ROLE_ON_DEATH", False))
     mafia_seat_ids = {s.public_player_id for s in state.seats if s.faction is Faction.MAFIA}
     seat_is_mafia = seat.faction is Faction.MAFIA
     seat_id = seat.public_player_id
@@ -319,7 +365,7 @@ def _filter_events(
         body = stored.body
         visibility = body.get("visibility")
         if visibility == "PUBLIC":
-            public.append(_entry_from_stored(body, stored.sequence))
+            public.append(_entry_from_stored(body, stored.sequence, reveal))
         elif visibility == "PRIVATE":
             actor = body.get("actor_player_id")
             if actor == seat_id or (seat_is_mafia and actor in mafia_seat_ids):
@@ -332,7 +378,7 @@ def _filter_events(
     return tuple(public), tuple(private)
 
 
-def _dead_players(event_log: EventLog) -> tuple[DeadPlayerInfo, ...]:
+def _dead_players(event_log: EventLog, reveal: bool = False) -> tuple[DeadPlayerInfo, ...]:
     out: list[DeadPlayerInfo] = []
     for stored in event_log.events:
         body = stored.body
@@ -344,6 +390,8 @@ def _dead_players(event_log: EventLog) -> tuple[DeadPlayerInfo, ...]:
                 player_id=payload["public_player_id"],
                 day_or_night=body["phase"],
                 cause=payload["cause"],
+                role=payload.get("role") if reveal else None,
+                faction=payload.get("faction") if reveal else None,
             )
         )
     return tuple(out)

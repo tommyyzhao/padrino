@@ -17,6 +17,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import Boolean, Integer, LargeBinary, String, Table
 
 from padrino.db.models import OpenRouterPlatformSubkey
+from tests.db._heads import EXPECTED_HEAD
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
@@ -71,7 +72,7 @@ def test_0073_follows_0072_and_round_trips_the_secret_safe_subkey_table(sqlite_d
     config = _config()
     script = ScriptDirectory.from_config(config)
 
-    assert script.get_heads() == ["0075"]
+    assert script.get_heads() == [EXPECTED_HEAD]
     assert script.get_revision("0073").down_revision == "0072"
     command.upgrade(config, "0072")
     with sqlite3.connect(sqlite_db) as connection:

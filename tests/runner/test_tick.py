@@ -467,7 +467,7 @@ def _provider_failure_result(
             error_message=f"{model} refused connection at https://secret-vendor.example",
             attempts=3,
         ),
-        failure_reason=reason,  # type: ignore[arg-type]
+        failure_reason=reason,
     )
 
 

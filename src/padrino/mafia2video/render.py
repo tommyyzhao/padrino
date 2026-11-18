@@ -15,8 +15,7 @@ import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-
-from padrino.mafia2video.schema import Timeline
+from typing import Any
 
 STAGE_DIR = Path(__file__).parent / "stage"
 LOGO_DIR = Path(__file__).parent / "assets" / "logos"
@@ -27,21 +26,50 @@ _CHROMIUM_ARGS = [
 ]
 
 
-def _init_script(tl: Timeline) -> str:
-    logos = {c.logo: (LOGO_DIR / c.logo).read_text(encoding="utf-8") for c in tl.cast}
-    payload = {"timeline": json.loads(tl.model_dump_json()), "logos": logos}
-    return f"window.__STAGE_DATA__ = {json.dumps(payload)};"
+def _monogram(label: str) -> str:
+    """Stand-in logo for a cast member whose logo file is missing: a letter in a ring."""
+    ch = (label.strip()[:1] or "?").upper()
+    ch = ch if ch.isalnum() else "?"
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="1em" height="1em">'
+        '<circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.6"/>'
+        '<text x="12" y="16.5" text-anchor="middle" font-family="Arial, sans-serif" '
+        f'font-size="12" font-weight="700" fill="currentColor">{ch}</text></svg>'
+    )
 
 
-def _load(path: Path) -> Timeline:
-    return Timeline.model_validate_json(path.read_text(encoding="utf-8"))
+def _read_logo(name: str, fallback_label: str) -> str:
+    """Logo SVG text, or a monogram when the name is empty, escapes LOGO_DIR, or is missing."""
+    path = (LOGO_DIR / name) if name else None
+    if path is not None and path.parent == LOGO_DIR and path.is_file():
+        return path.read_text(encoding="utf-8")
+    print(f"warning: logo {name!r} not found in {LOGO_DIR}; using a monogram", file=sys.stderr)
+    return _monogram(fallback_label)
 
 
-def _open_page(pw: object, tl: Timeline, scale: float) -> tuple[object, object]:
+def _init_script(tl: dict[str, Any]) -> str:
+    logos = {
+        c["logo"]: _read_logo(c["logo"], c.get("lab") or c.get("model_name") or c["seat"])
+        for c in tl["cast"]
+    }
+    return f"window.__STAGE_DATA__ = {json.dumps({'timeline': tl, 'logos': logos})};"
+
+
+def _load(path: Path) -> dict[str, Any]:
+    """Raw timeline JSON. The stage only needs the document as written (the pipeline validated it
+    against ``schema.Timeline`` when it wrote it), so a newer or older schema never blocks a render."""
+    tl = json.loads(path.read_text(encoding="utf-8"))
+    for key in ("fps", "width", "height", "duration", "cast", "beats", "clips"):
+        if key not in tl:
+            raise ValueError(f"timeline {path} has no {key!r}")
+    return dict(tl)
+
+
+def _open_page(pw: object, tl: dict[str, Any], scale: float) -> tuple[object, object]:
     """Launch a browser and a page with the stage loaded and ready."""
     browser = pw.chromium.launch(args=_CHROMIUM_ARGS)  # type: ignore[attr-defined]
     ctx = browser.new_context(
-        viewport={"width": tl.width, "height": tl.height}, device_scale_factor=scale
+        viewport={"width": tl["width"], "height": tl["height"]}, device_scale_factor=scale
     )
     page = ctx.new_page()
     page.add_init_script(_init_script(tl))
@@ -72,6 +100,24 @@ def render_stills(
     return paths
 
 
+def audit_frames(timeline_path: Path, times: Sequence[float]) -> list[dict[str, Any]]:
+    """Per-frame text audit from the stage: tag/card text size and contrast, stamp and legend boxes,
+    and whether a transition is making the frame unreadable. Used by tests and design reviews."""
+    from playwright.sync_api import sync_playwright
+
+    tl = _load(timeline_path)
+    out: list[dict[str, Any]] = []
+    with sync_playwright() as pw:
+        browser, page = _open_page(pw, tl, 1.0)
+        try:
+            for t in times:
+                a = page.evaluate("t => window.auditAt(t)", float(t))  # type: ignore[attr-defined]
+                out.append({"t": float(t), **a})
+        finally:
+            browser.close()  # type: ignore[attr-defined]
+    return out
+
+
 class _Progress:
     def __init__(self, total: int) -> None:
         self.total, self.done, self.t0 = total, 0, time.monotonic()
@@ -92,7 +138,7 @@ class _Progress:
 
 
 def _render_range(
-    tl: Timeline,
+    tl: dict[str, Any],
     scale: float,
     f0: int,
     f1: int,
@@ -102,13 +148,13 @@ def _render_range(
 ) -> None:
     from playwright.sync_api import sync_playwright
 
-    w, h = round(tl.width * scale), round(tl.height * scale)
+    w, h = round(tl["width"] * scale), round(tl["height"] * scale)
     w, h = w - w % 2, h - h % 2
     ff = subprocess.Popen(
         [
-            "ffmpeg", "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", str(tl.fps),
+            "ffmpeg", "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", str(tl["fps"]),
             "-c:v", "mjpeg", "-i", "-", "-vf", f"scale={w}:{h}", "-c:v", "libx264", "-preset",
-            "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p", "-r", str(tl.fps), str(seg),
+            "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p", "-r", str(tl["fps"]), str(seg),
         ],
         stdin=subprocess.PIPE,
     )  # fmt: skip
@@ -118,7 +164,7 @@ def _render_range(
             browser, page = _open_page(pw, tl, scale)
             try:
                 for f in range(f0, f1):
-                    page.evaluate("t => window.renderAt(t)", f / tl.fps)  # type: ignore[attr-defined]
+                    page.evaluate("t => window.renderAt(t)", f / tl["fps"])  # type: ignore[attr-defined]
                     ff.stdin.write(page.screenshot(type="jpeg", quality=92))  # type: ignore[attr-defined]
                     progress.tick()
             finally:
@@ -141,8 +187,8 @@ def render_video(
 ) -> Path:
     """Render ``[t_start, t_end)`` to a video-only H.264 mp4 using parallel Chromium pages."""
     tl = _load(timeline_path)
-    fa = round(t_start * tl.fps)
-    fb = round((tl.duration if t_end is None else t_end) * tl.fps)
+    fa = round(t_start * tl["fps"])
+    fb = round((tl["duration"] if t_end is None else t_end) * tl["fps"])
     if fb <= fa:
         raise ValueError("empty frame range")
     workers = max(1, min(workers, fb - fa))

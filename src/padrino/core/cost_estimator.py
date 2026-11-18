@@ -325,7 +325,9 @@ def _call_counts(snapshot: GameRulesSnapshot, *, ai_seat_count: int) -> CallCoun
     if configured_rounds != snapshot.discussion_rounds_per_day:
         raise ValueError("cadence_does_not_cover_discussion_rounds")
     discussion_calls = snapshot.max_days * configured_rounds
-    day_vote_calls = snapshot.max_days
+    # A nomination+trial day prompts every seat for NOMINATION and TRIAL_VOTE and the
+    # accused for DEFENSE: bound each AI seat at three day-decision calls per day.
+    day_vote_calls = snapshot.max_days * (3 if snapshot.day_structure != "PLURALITY" else 1)
     night_action_calls = snapshot.max_days
     alive_upper_bound = ai_seat_count * (discussion_calls + day_vote_calls + night_action_calls)
     mafia_role_seat_count = sum(

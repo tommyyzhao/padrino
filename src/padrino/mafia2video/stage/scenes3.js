@@ -42,6 +42,8 @@
     kill: { col: BLOOD, draw: (c, s) => { c.fillStyle = '#d9d6cc'; iconRevolver(c, s); }, label: 'TARGET' },
   };
 
+  // stamps land from 1.25x, not 2.2x: a landing stamp must never cover the legend or the card text behind it
+  const slamSoft = (x) => { x = clamp(x); return x < 0.6 ? lerp(1.25, 0.96, S.easeIn(x / 0.6)) : lerp(0.96, 1, smooth((x - 0.6) / 0.4)); };
   // ---- night --------------------------------------------------------------------------
   SC.night = (c, E) => {
     const b = E.B.beat, marks = E.B.marks;
@@ -106,7 +108,7 @@
       const ti = E.t - cur.s, a = Math.min(smooth(prog(ti, 0, 0.12)), smooth(prog(cur.e - E.t, 0, 0.35)));
       plaqueA = a;
       if (cur.kind === 'split') {
-        c.save(); c.translate(W / 2, 400); const sc = S.slam(prog(ti, 0, 0.3)); c.scale(sc, sc); c.translate(-W / 2, -400);
+        c.save(); c.translate(W / 2, 400); const sc = slamSoft(prog(ti, 0, 0.3)); c.scale(sc, sc); c.translate(-W / 2, -400);
         S.drawStamp(c, 'NO AGREEMENT', W / 2, 400, 92, BLOOD, -0.06, a * 0.96, 'NO KILL TONIGHT');
         // the doctor's shield stays on its target, dimmed, so the audience sees the split was what saved nobody
         const pm = marks.find((q) => q.kind === 'protect');
@@ -122,7 +124,7 @@
         if (ti < 0.4) { c.fillStyle = `rgba(179,18,46,${0.3 * (1 - ti / 0.4)})`; c.fillRect(0, 0, W, H); }
       } else if (cur.kind === 'save') {
         const T0 = seatXY(tf, cur.m.target, -20), T = { x: S.clamp(T0.x, 380, 1540), y: Math.max(T0.y, 270) };
-        const sc = S.slam(prog(ti, 0, 0.35));
+        const sc = slamSoft(prog(ti, 0, 0.35));
         c.save(); c.translate(T.x, T.y); c.scale(sc, sc); c.translate(-T.x, -T.y);
         S.drawStamp(c, 'SAVED', T.x, T.y, 100, '#eceae2', -0.12, a * 0.97, 'THE DOCTOR WAS THERE');
         c.restore();
@@ -155,7 +157,7 @@
       if (marks.some((o) => o !== m && ['protect', 'investigate', 'kill'].includes(o.kind) && o.t > m.t && E.t >= o.t)) continue;
       c.save(); c.globalAlpha = (1 - smooth(prog(ti, 2.4, 3.2))) * smooth(prog(ti, 0.9, 1.3)) * (1 - plaqueA);
       c.font = S.font(30, S.F.bebas); c.fillStyle = m.kind === 'kill' ? '#ff6a80' : '#dfe6f4';
-      S.spaced(c, `${m.seat}  ${m.kind === 'kill' ? 'TAKES AIM AT' : m.kind === 'protect' ? 'SHIELDS' : 'INVESTIGATES'}  ${m.target}`, W / 2, 96, 6, 'center'); c.restore();
+      S.spaced(c, `${S.dname(S.castBy[m.seat]).toUpperCase()}  ${m.kind === 'kill' ? 'TAKES AIM AT' : m.kind === 'protect' ? 'SHIELDS' : 'INVESTIGATES'}  ${S.dname(S.castBy[m.target]).toUpperCase()}`, W / 2, 96, 6, 'center'); c.restore();
     }
   };
 
@@ -167,8 +169,10 @@
     const fk = fm ? prog(E.t - fm.t, 0, 0.7) : 1;
     // dim table behind
     const hide = new Set([b.seat]);
-    S.tableScene(c, E, { zoom0: 1.0, zoom1: 1.04, dark: 0.96, hide, blues: 0, smoke: 0.2, blinds: 0.25 });
-    c.fillStyle = 'rgba(0,0,0,0.55)'; c.fillRect(0, 0, W, H);
+    S.sceneDim = 0.3;
+    // table sits high so the subtitle band below it is clear of every seat tag
+    S.tableScene(c, E, { place: { cx: 960, cy: 452, k: 0.8 }, dark: 0.96, hide, blues: 0, smoke: 0.2, blinds: 0.25 });
+    c.fillStyle = 'rgba(0,0,0,0.3)'; c.fillRect(0, 0, W, H); S.sceneDim = 0; // the dim sits behind the dossier card, so the card itself is undimmed
     // spotlight
     c.save(); c.globalCompositeOperation = 'lighter';
     const g = c.createRadialGradient(W / 2, 470, 30, W / 2, 470, 620); g.addColorStop(0, mafia && fk > 0.5 ? 'rgba(130,20,34,0.55)' : 'rgba(220,220,210,0.32)'); g.addColorStop(1, 'rgba(0,0,0,0)');
@@ -179,30 +183,52 @@
     const dead = true;
     c.save(); c.translate((S.h1(S.FX.fi(E.t) * 3) - 0.5) * 16 * shake, (S.h1(S.FX.fi(E.t) * 7) - 0.5) * 16 * shake);
     c.globalAlpha = tin;
-    S.drawCard(c, m, { x: W / 2, y: 470 + (1 - tin) * 60, s: sc * (0.8 + 0.2 * tin), rot: -0.02, dead: fk >= 0.5 ? true : false, flip: fk, role: true });
-    // stamp
+    S.drawCard(c, m, { x: W / 2, y: 500 + (1 - tin) * 60, s: sc * (0.8 + 0.2 * tin), rot: -0.02, dead: fk >= 0.5 ? true : false, flip: fk, lockKnown: S.revealLearned(E) ? undefined : false });
+    // stamp: sits on the card's PHOTO window (card y 58..196 at 1.95x), so it never covers the name, role or team band
     if (sm && E.t >= sm.t) {
       const ti = E.t - sm.t, k = prog(ti, 0, 0.28);
       const text = mafia ? 'MAFIA' : S.roleName(b.role) === 'VILLAGER' ? 'VILLAGER' : S.roleName(b.role);
-      const sub = mafia ? 'THE TOWN GOT ONE' : 'TOWN · AN INNOCENT';
-      const col = mafia ? BLOOD : '#ecebe3';
-      c.save(); c.translate(W / 2 + 40, 480); c.scale(S.slam(k), S.slam(k)); c.translate(-(W / 2 + 40), -480);
-      S.drawStamp(c, text, W / 2 + 40, 480, mafia ? 190 : 150, col, -0.14, Math.min(1, k * 4), sub);
+      const sub = S.revealLearned(E) ? (mafia ? 'THE TOWN GOT ONE' : 'TOWN · AN INNOCENT') : (mafia ? 'A KILLER' : 'AN INNOCENT');
+      const col = mafia ? '#ff5a72' : '#ecebe3', cs = sc * (0.8 + 0.2 * tin), sy = 500 + (1 - tin) * 60 + (127 - 170) * cs;
+      c.save(); const sl = k < 0.6 ? lerp(1.2, 0.97, S.easeIn(k / 0.6)) : lerp(0.97, 1, smooth((k - 0.6) / 0.4));
+      c.translate(W / 2, sy); c.scale(sl, sl);
+      c.save(); c.globalAlpha = Math.min(1, k * 4) * 0.8; c.rotate(-0.1); c.fillStyle = '#0b0507'; S.rr(c, -250, -96, 500, 192, 12); c.fill(); c.restore();
+      S.drawStamp(c, text, 0, 0, 104, col, -0.1, Math.min(1, k * 4), sub);
       c.restore();
     }
     c.restore();
-    // audience-only tag: the table never sees this card
-    const ta = smooth(prog(E.lt, 0.6, 1.2));
-    c.save(); c.globalAlpha = ta; c.translate(W / 2, 128); c.rotate(-0.008);
-    c.fillStyle = 'rgba(6,6,6,0.88)'; c.strokeStyle = 'rgba(220,220,214,0.55)'; c.lineWidth = 2;
-    c.font = S.font(30, S.F.courier, 'bold'); const tw = S.measure(c.font, 'CASE FILE · NOT SHOWN TO THE TABLE', 5) + 64;
-    S.rr(c, -tw / 2, -30, tw, 60, 3); c.fill(); c.stroke();
-    c.fillStyle = '#d8d6cc'; S.spaced(c, 'CASE FILE · NOT SHOWN TO THE TABLE', 0, 10, 5, 'center'); c.restore();
+    // two-state plaque: before the flip only the viewer knows (hatched); after the stamp the table has caught up (solid)
+    const learns = S.revealLearned(E), learned = learns ? (sm ? smooth(prog(E.t - sm.t, 0, 0.35)) : 0) : 0;
+    const ta = smooth(prog(E.lt, 0.5, 1.1));
+    c.save(); c.globalAlpha = ta; c.translate(W / 2, 116); c.rotate(-0.008);
+    // v1 (and any reveal the data does not mark role_revealed): hatched and PERSISTENT for the whole beat, no tick, no shockwave
+    const msg = learned > 0.5 ? 'THE TABLE LEARNS · ROLE ON THE RECORD' : (learns ? 'ONLY YOU KNEW · THE TABLE DID NOT' : 'ONLY YOU KNOW · THE TABLE NEVER LEARNS');
+    if (ta > 0.5) S.plaque(msg);
+    c.font = S.font(30, S.F.courier, 'bold'); const tw = S.measure(c.font, msg, 4) + 150;
+    S.box(c, 'overlay', -tw / 2, -32, tw, 64);
+    c.fillStyle = 'rgba(6,6,6,0.9)'; c.strokeStyle = learned > 0.5 ? (mafia ? S.C.MAFIA_HI : S.C.TOWN_HI) : 'rgba(220,220,214,0.55)'; c.lineWidth = 2.5;
+    if (learned <= 0.5) c.setLineDash([9, 6]);
+    S.rr(c, -tw / 2, -32, tw, 64, 3); c.fill(); c.stroke(); c.setLineDash([]);
+    const sw = { x: -tw / 2 + 22, y: -16, w: 50, h: 32 };
+    c.fillStyle = mafia ? S.C.MAFIA : S.C.TOWN; c.fillRect(sw.x, sw.y, sw.w, sw.h);
+    if (learned <= 0.5) S.hatch(c, sw.x, sw.y, sw.w, sw.h, 'rgba(0,0,0,0.45)', 8, 3);
+    else { c.strokeStyle = '#fff'; c.lineWidth = 4; c.lineCap = 'round'; c.beginPath(); c.moveTo(sw.x + 12, sw.y + 17); c.lineTo(sw.x + 22, sw.y + 26); c.lineTo(sw.x + 39, sw.y + 7); c.stroke(); }
+    c.fillStyle = '#e4e1d6'; c.textAlign = 'left'; S.spaced(c, msg, sw.x + sw.w + 20, 10, 4);
+    c.restore();
+    // shockwave when the table catches up
+    if (learns && sm && E.t >= sm.t && E.t - sm.t < 0.9) {
+      const k = (E.t - sm.t) / 0.9;
+      c.save(); c.strokeStyle = mafia ? S.C.MAFIA_HI : S.C.TOWN_HI; c.globalAlpha = (1 - k) * 0.8; c.lineWidth = 8 * (1 - k) + 1;
+      c.beginPath(); c.arc(W / 2, 470, 220 + k * 760, 0, 6.3); c.stroke(); c.restore();
+    }
     // caption
     const ca = smooth(prog(E.lt, 0.2, 0.9));
     c.globalAlpha = ca; c.font = S.font(40, S.F.bebas); c.fillStyle = '#bdbbb1';
     const f = E.state.dead[b.seat] ? '' : '';
-    S.spaced(c, b.cause === 'day_vote' ? 'VOTED OUT BY THE TOWN' : 'FOUND DEAD AT DAWN', W / 2, 872, 14, 'center');
+    const capTxt = b.cause === 'day_vote' ? 'VOTED OUT BY THE TOWN' : 'FOUND DEAD AT DAWN';
+    c.font = S.font(40, S.F.bebas); const capW = S.measure(c.font, capTxt, 14);
+    S.box(c, 'subtitle', W / 2 - capW / 2 - 8, 852, capW + 16, 52);
+    S.spaced(c, capTxt, W / 2, 890, 14, 'center');
     c.globalAlpha = 1;
     if (sm && E.t >= sm.t && E.t - sm.t < 0.4) { c.fillStyle = `rgba(${mafia ? '179,18,46' : '255,255,255'},${0.35 * (1 - (E.t - sm.t) / 0.4)})`; c.fillRect(0, 0, W, H); }
   };
@@ -251,7 +277,7 @@
     cast.forEach((m, i) => {
       const a = easeOut4(prog(E.lt, i * 0.12, i * 0.12 + 0.5)), p = pos[i];
       c.save(); c.globalAlpha = a;
-      S.drawCard(c, m, { x: p.x, y: p.y - (1 - a) * 40, s: 0.78, rot: p.r, dead: !!E.state.dead[m.seat], role: !!E.state.dead[m.seat] });
+      S.drawCard(c, m, { x: p.x, y: p.y - (1 - a) * 40, s: 0.95, rot: p.r, dead: !!E.state.dead[m.seat], known: S.revealedOf(E.state).has(m.seat) });
       S.World.pin(c, { x: p.x, y: p.y - 150 });
       c.restore();
     });
@@ -383,24 +409,8 @@
     c.fillStyle = '#050505'; c.fillRect(0, 0, W, H);
     c.save(); S.camera(c, E, { zoom0: 1.0, zoom1: 1.05 }); S.World.roofs(c, E.t, { parallax: 0.2 }); c.restore();
     c.fillStyle = 'rgba(0,0,0,0.72)'; c.fillRect(0, 0, W, H);
-    const facts = b.facts || [], credits = b.credits || [];
-    const factT = Math.min(E.dur * 0.5, Math.max(3, facts.length * 3.0));
-    if (E.lt < factT + 0.6 && facts.length) {
-      const per = factT / facts.length;
-      facts.forEach((f, i) => {
-        const t0 = i * per, ti = E.lt - t0; if (ti < 0 || ti > per + 0.5) return;
-        const a = smooth(prog(ti, 0, 0.5)) * (1 - smooth(prog(ti, per - 0.45, per)));
-        c.save(); c.globalAlpha = a; c.translate(0, (1 - smooth(prog(ti, 0, 0.5))) * 24);
-        const w = 1240, h = 250, x = W / 2 - w / 2, y = H / 2 - h / 2;
-        c.fillStyle = 'rgba(12,12,11,0.9)'; c.fillRect(x, y, w, h); c.fillStyle = 'rgba(255,255,255,0.1)'; c.fillRect(x, y, w, 2);
-        c.fillStyle = BLOOD; c.fillRect(x, y, 8, h);
-        c.font = S.font(26, S.F.courier, 'bold'); c.fillStyle = '#8f8d84'; S.spaced(c, `FILE NOTE ${String(i + 1).padStart(2, '0')}`, x + 50, y + 54, 6);
-        const fit = S.fit(c, f.toUpperCase(), S.F.bebas, '', w - 120, 140, 96, 44, 1.02, 2);
-        c.font = S.font(fit.px, S.F.bebas); c.fillStyle = '#f1efe6';
-        fit.lines.forEach((ln, j) => S.spaced(c, ln, x + 50, y + 110 + fit.px * 0.7 + j * fit.px * fit.lh - (fit.lines.length - 1) * fit.px * 0.45, 5));
-        c.restore();
-      });
-    }
+    // credits only: no stats, no notes (those belong in the write-up). Facts on old timelines are ignored.
+    const credits = b.credits || [], factT = 0.2;
     // rolling credits: a heading gets extra room, blank lines are short gaps
     const ct = E.lt - (factT - 0.2);
     if (ct > 0 && credits.length) {

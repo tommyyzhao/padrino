@@ -13,6 +13,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 from padrino.db.models import LobbySeat
+from tests.db._heads import EXPECTED_HEAD
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
@@ -43,7 +44,7 @@ def test_0069_follows_0068_linearly_and_round_trips_lobby_model_selection(
     config = _alembic_config()
     script = ScriptDirectory.from_config(config)
 
-    assert script.get_heads() == ["0075"]
+    assert script.get_heads() == [EXPECTED_HEAD]
     assert script.get_revision("0070").down_revision == "0069"
     assert script.get_revision("0069").down_revision == "0068"
 

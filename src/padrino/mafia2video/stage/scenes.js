@@ -13,16 +13,29 @@
     return (pt) => ({ x: ox + (pt.x - 960) * z, y: oy + (pt.y - 560) * z, z });
   };
 
+  // The table: world, then atmosphere (lamp pool, blinds, smoke, rain) UNDER the seat tags, so tags stay legible
+  // at any corner of the frame. Tags carry their own mood through glow/dim (dim is capped inside drawTag).
   S.tableScene = (c, E, o = {}) => {
     const st = E.state, cast = S.TL.cast;
     const pl = o.place; // { cx, cy, k }: shrink the whole table into a region
-    c.save();
-    if (pl) {
-      const k = clamp(E.lt / Math.max(1, E.dur)), seed = S.strHash(E.B.beat.id);
-      const z = pl.k * (1 + 0.04 * easeInOut(k));
-      c.translate(pl.cx + S.n1(E.t * 0.07, seed) * 6, pl.cy + S.n1(E.t * 0.06, seed + 1) * 4); c.scale(z, z); c.translate(-960, -560);
-    } else S.camera(c, E, { zoom0: o.zoom0 ?? 1.0, zoom1: o.zoom1 ?? 1.04, fx: o.fx, fy: o.fy, pulse: o.pulse });
+    const xf = () => {
+      if (pl) {
+        const k = clamp(E.lt / Math.max(1, E.dur)), seed = S.strHash(E.B.beat.id);
+        const z = pl.k * (1 + 0.04 * easeInOut(k));
+        c.translate(pl.cx + S.n1(E.t * 0.07, seed) * 6, pl.cy + S.n1(E.t * 0.06, seed + 1) * 4); c.scale(z, z); c.translate(-960, -560);
+      } else S.camera(c, E, { zoom0: o.zoom0 ?? 1.0, zoom1: o.zoom1 ?? 1.04, fx: o.fx, fy: o.fy, pulse: o.pulse });
+    };
+    c.save(); xf();
     S.World.table(c, E.t, { blue: o.blue });
+    c.restore();
+    if (pl) S.FX.lamp(c, pl.cx, pl.cy, 880 * pl.k, 520 * pl.k, E.t, o.dark ?? 0.9);
+    else S.FX.lamp(c, 960, 560, 880, 520, E.t, o.dark ?? 0.9);
+    if (o.blue) { c.fillStyle = 'rgba(30,60,120,0.16)'; c.globalCompositeOperation = 'lighter'; c.fillRect(0, 0, W, H); c.globalCompositeOperation = 'source-over'; }
+    S.FX.blinds(c, E.t, (o.blinds ?? 0.35) * 0.7, -0.18);
+    S.FX.smoke(c, E.t, (o.smoke ?? 0.2) * 0.8);
+    if (o.rain) S.FX.rain(c, E.t, 150, 0.16);
+    const rev = S.revealedOf(st);
+    c.save(); xf();
     const order = cast.map((m, i) => ({ m, i, p: S.seatPos(i) })).sort((a, b) => a.p.y - b.p.y);
     for (const { m, i, p } of order) {
       if (o.hide && o.hide.has(m.seat)) continue;
@@ -32,19 +45,12 @@
       const jit = S.n1(E.t * 0.4 + i * 9, i) * 0.012;
       S.drawTag(c, m, {
         x: p.x, y: p.y, s: p.s * (spk ? 1.06 : 1), rot: jit + (i % 2 ? 0.02 : -0.02) + (o.rot ? o.rot(m.seat) : 0),
-        dead, role: o.revealAll, glow: spk ? o.glow : 0, flip: flip != null ? flip : null,
+        dead, known: o.knownAll || rev.has(m.seat), glow: spk ? o.glow : 0, flip: flip != null ? flip : null,
         dim: o.dim ? o.dim(m.seat) : 0,
       });
       if (o.after) o.after(c, m, p);
     }
     c.restore();
-    // lamp darkness on top (screen space; camera not applied so the pool stays put)
-    if (pl) S.FX.lamp(c, pl.cx, pl.cy, 880 * pl.k, 520 * pl.k, E.t, o.dark ?? 0.9);
-    else S.FX.lamp(c, 960, 560, 880, 520, E.t, o.dark ?? 0.9);
-    if (o.blue) { c.fillStyle = 'rgba(30,60,120,0.16)'; c.globalCompositeOperation = 'lighter'; c.fillRect(0, 0, W, H); c.globalCompositeOperation = 'source-over'; }
-    S.FX.blinds(c, E.t, o.blinds ?? 0.35, -0.18);
-    S.FX.smoke(c, E.t, o.smoke ?? 0.2);
-    if (o.rain) S.FX.rain(c, E.t, 150, 0.16);
   };
 
   S.pairText = (c, txt, x, y, font, color, ls = 0, align = 'left') => { c.font = font; c.fillStyle = color; S.spaced(c, txt, x, y, ls, align); };
@@ -170,18 +176,18 @@
       const active = i === cur, nxt = marks.find((q) => q.t > E.t - 0), spk = E.voice && E.voice.narr ? E.voice.level : 0;
       const sc = lerp(1.9, 0.95, e) * (active ? 1 + 0.04 * smooth(prog(ti, 0.3, 1.2)) : 1);
       const lift = active ? -10 * smooth(prog(ti, 0.3, 1.2)) : 0;
-      S.drawCard(c, m, { x, y: y + lift, s: sc, rot: lerp((i % 2 ? 1 : -1) * 0.25, (i % 2 ? 0.015 : -0.012), e), dead: false, role: false, glow: active ? 0.35 + spk * 0.5 : 0, dim: active || cur < 0 ? 0 : 0.25 });
+      S.drawCard(c, m, { x, y: y + lift, s: sc, rot: lerp((i % 2 ? 1 : -1) * 0.25, (i % 2 ? 0.015 : -0.012), e), dead: false, known: false, glow: active ? 0.35 + spk * 0.5 : 0, dim: active || cur < 0 ? 0 : 0.25 });
       const ap = smooth(prog(ti, 0.3, 0.7));
       if (ap > 0) {
         c.globalAlpha = ap; c.fillStyle = '#e4e0d2'; S.rr(c, x - 113, y + 196, 226, 40, 3); c.fill();
-        c.fillStyle = '#15140f'; c.font = S.font(22, S.F.bebas); S.spaced(c, `${m.seat}  ·  ${m.lab.toUpperCase()}`, x, y + 224, 3, 'center');
+        c.fillStyle = '#15140f'; c.font = S.font(22, S.F.bebas); S.spaced(c, `${m.seat}  ·  ${S.dname(m).toUpperCase()}`, x, y + 224, 3, 'center');
         c.globalAlpha = 1;
       }
       if (ti >= 0.26 && ti < 0.7) flashK = Math.max(flashK, Math.exp(-(ti - 0.26) * 14));
     });
     c.restore();
-    c.font = S.font(34, S.F.bebas); c.fillStyle = '#cfcdc4'; S.spaced(c, 'THE USUAL SUSPECTS', W / 2, 98, 16, 'center');
-    c.fillStyle = 'rgba(220,220,214,0.5)'; c.fillRect(W / 2 - 300, 116, 600, 2);
+    c.font = S.font(34, S.F.bebas); c.fillStyle = '#cfcdc4'; S.spaced(c, 'THE USUAL SUSPECTS', 700, 98, 16, 'center');
+    c.fillStyle = 'rgba(220,220,214,0.5)'; c.fillRect(400, 116, 600, 2);
     if (flashK > 0.02) { c.fillStyle = `rgba(255,255,255,${flashK * 0.55})`; c.fillRect(0, 0, W, H); }
     S.FX.lamp(c, W / 2, 540, 1300, 620, E.t, 0.55, false);
     S.FX.smoke(c, E.t, 0.14);

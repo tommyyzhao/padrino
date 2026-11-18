@@ -52,6 +52,11 @@ class GameCreatedPayload(_FrozenModel):
 
 class RolesAssignedPayload(_FrozenModel):
     assignments: tuple[SeatAssignment, ...]
+    # Opt-in in-game display names ({public_player_id: name}), injected from
+    # outside the core. Pure presentation data: ids stay P0N in every event and
+    # mechanics never read it. None (and absent from the body) keeps a legacy
+    # log byte-identical.
+    seat_names: dict[str, str] | None = None
 
 
 class PhaseStartedPayload(_FrozenModel):
@@ -119,6 +124,31 @@ class SerialKillSubmittedPayload(_FrozenModel):
     target: str | None
 
 
+class NominationSubmittedPayload(_FrozenModel):
+    target: str | None
+
+
+class NominationResolvedPayload(_FrozenModel):
+    accused: str | None
+    nomination_tally: dict[str, int]
+    reason: str
+
+
+class TrialVoteSubmittedPayload(_FrozenModel):
+    verdict: Literal["GUILTY", "INNOCENT", "ABSTAIN"]
+
+
+class TrialResolvedPayload(_FrozenModel):
+    accused: str
+    guilty: int
+    innocent: int
+    abstain: int
+    eligible_voters: int
+    guilty_threshold: int
+    eliminated: str | None
+    reason: str
+
+
 class NightFeedbackDeliveredPayload(_FrozenModel):
     code: str
     target: str | None = None
@@ -173,6 +203,10 @@ class PlayerEliminatedPayload(_FrozenModel):
     cause: str
     role: Role | None = None
     faction: Faction | None = None
+    # True when the ruleset flips roles on death (mini7_v2): the role/faction on
+    # this event are then public to players and spectators. Absent (None) for
+    # every legacy log, whose projections keep stripping role/faction.
+    role_revealed: bool | None = None
 
 
 class PhaseResolvedPayload(_FrozenModel):
@@ -261,6 +295,42 @@ class VoteSubmitted(_FrozenModel):
     visibility: Literal["PUBLIC"] = "PUBLIC"
     actor_player_id: str
     payload: VoteSubmittedPayload
+
+
+class NominationSubmitted(_FrozenModel):
+    event_type: Literal["NominationSubmitted"] = "NominationSubmitted"
+    sequence: int
+    phase: str
+    visibility: Literal["PUBLIC"] = "PUBLIC"
+    actor_player_id: str
+    payload: NominationSubmittedPayload
+
+
+class NominationResolved(_FrozenModel):
+    event_type: Literal["NominationResolved"] = "NominationResolved"
+    sequence: int
+    phase: str
+    visibility: Literal["PUBLIC"] = "PUBLIC"
+    actor_player_id: str | None = None
+    payload: NominationResolvedPayload
+
+
+class TrialVoteSubmitted(_FrozenModel):
+    event_type: Literal["TrialVoteSubmitted"] = "TrialVoteSubmitted"
+    sequence: int
+    phase: str
+    visibility: Literal["PUBLIC"] = "PUBLIC"
+    actor_player_id: str
+    payload: TrialVoteSubmittedPayload
+
+
+class TrialResolved(_FrozenModel):
+    event_type: Literal["TrialResolved"] = "TrialResolved"
+    sequence: int
+    phase: str
+    visibility: Literal["PUBLIC"] = "PUBLIC"
+    actor_player_id: str | None = None
+    payload: TrialResolvedPayload
 
 
 class MafiaKillVoteSubmitted(_FrozenModel):
@@ -463,6 +533,10 @@ Event = Annotated[
     | PublicMessageSubmitted
     | PrivateMessageSubmitted
     | VoteSubmitted
+    | NominationSubmitted
+    | NominationResolved
+    | TrialVoteSubmitted
+    | TrialResolved
     | MafiaKillVoteSubmitted
     | ProtectSubmitted
     | InvestigateSubmitted
@@ -496,6 +570,10 @@ EVENT_TYPES: tuple[str, ...] = (
     "PublicMessageSubmitted",
     "PrivateMessageSubmitted",
     "VoteSubmitted",
+    "NominationSubmitted",
+    "NominationResolved",
+    "TrialVoteSubmitted",
+    "TrialResolved",
     "MafiaKillVoteSubmitted",
     "ProtectSubmitted",
     "InvestigateSubmitted",
@@ -546,6 +624,10 @@ __all__ = [
     "NightFeedbackDeliveredPayload",
     "NightResolved",
     "NightResolvedPayload",
+    "NominationResolved",
+    "NominationResolvedPayload",
+    "NominationSubmitted",
+    "NominationSubmittedPayload",
     "OutputInvalid",
     "OutputInvalidPayload",
     "OutputTruncated",
@@ -575,6 +657,10 @@ __all__ = [
     "SerialKillSubmittedPayload",
     "TrackSubmitted",
     "TrackSubmittedPayload",
+    "TrialResolved",
+    "TrialResolvedPayload",
+    "TrialVoteSubmitted",
+    "TrialVoteSubmittedPayload",
     "Visibility",
     "VoteSubmitted",
     "VoteSubmittedPayload",

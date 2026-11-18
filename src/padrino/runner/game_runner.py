@@ -43,10 +43,11 @@ from padrino.core.agents.contract import AgentResponse, ResponseError
 from padrino.core.engine.event_log import EventLog, StoredEvent
 from padrino.core.engine.events import EventAdapter
 from padrino.core.engine.legal_actions import legal_actions_for
-from padrino.core.engine.phases import next_phase
+from padrino.core.engine.phases import next_phase, next_phase_for_state
 from padrino.core.engine.reducer import apply_event, initial_state
 from padrino.core.engine.resolvers.day_vote import resolve_day_vote
 from padrino.core.engine.resolvers.night import resolve_night
+from padrino.core.engine.resolvers.trial import resolve_nominations, resolve_trial_vote
 from padrino.core.engine.role_assignment import assign_roles
 from padrino.core.engine.state import GameState, Phase, Seat
 from padrino.core.engine.win_conditions import REASON_MAX_DAYS_REACHED, check_win
@@ -63,6 +64,7 @@ from padrino.core.observations import Observation, format_phase_id
 from padrino.core.rulesets import Ruleset as CoreRuleset
 from padrino.core.rulesets import get_ruleset, mini7_v1
 from padrino.core.rulesets.snapshot import GameRulesSnapshot, assert_ruleset_id_matches_snapshot
+from padrino.core.seat_names import validate_seat_names
 from padrino.db.game_status import GAME_STATUS_COMPLETED
 from padrino.db.repositories import events as events_repo
 from padrino.db.repositories import games as games_repo
@@ -226,6 +228,9 @@ class GamePersistence:
     game_id: uuid.UUID
     agent_builds: Mapping[str, uuid.UUID] = field(default_factory=dict)
     llm_call_attributions: Mapping[str, LlmCallAttribution] = field(default_factory=dict)
+    # Per-seat sampling params actually sent (public_player_id -> params), recorded
+    # on the ``game_seats`` row when the roles are persisted. Omitted seats store None.
+    params_sent: Mapping[str, dict[str, Any]] = field(default_factory=dict)
     league_id: uuid.UUID | None = None
     ranked: bool = False
     resume: GameResume | None = None
@@ -247,6 +252,10 @@ class GameConfig(BaseModel):
     rules_snapshot: GameRulesSnapshot | None = None
     rules_snapshot_hash: str | None = None
     timeout_s: float = float(mini7_v1.LLM_TIMEOUT_SECONDS)
+    # Opt-in in-game display names ({public_player_id: name}), injected by the
+    # caller; validated at game start and recorded in the RolesAssigned payload.
+    # None keeps prompts and the event log byte-identical to a nameless game.
+    seat_names: dict[str, str] | None = None
 
 
 TickRunner = Callable[
@@ -505,6 +514,7 @@ async def _persist_roles_assigned(
                 role=spec["role"],
                 faction=spec["faction"],
                 alive=True,
+                params_sent=persistence.params_sent.get(spec["public_player_id"]),
             )
 
 
@@ -1048,7 +1058,7 @@ def _resume_phase(state: GameState, event_log: EventLog, ruleset: Any) -> tuple[
     phase_id = format_phase_id(state.current_phase)
     if _phase_started_without_resolution(event_log, phase_id):
         return state.current_phase, True
-    return next_phase(state.current_phase, ruleset), False
+    return next_phase_for_state(state, ruleset), False
 
 
 async def _default_tick_runner(
@@ -1072,6 +1082,17 @@ async def _default_tick_runner(
     )
 
 
+_PUBLIC_MESSAGE_PHASE_KINDS: Final[frozenset[PhaseKind]] = frozenset(
+    {
+        PhaseKind.DAY_DISCUSSION,
+        PhaseKind.DAY_VOTE,
+        PhaseKind.DAY_NOMINATION,
+        PhaseKind.DAY_DEFENSE,
+        PhaseKind.DAY_TRIAL_VOTE,
+    }
+)
+
+
 def _submission_events_for(
     seat: Seat,
     response: AgentResponse,
@@ -1083,14 +1104,15 @@ def _submission_events_for(
 
     Phase-gated:
 
-    * Public messages only emit in DAY_DISCUSSION / DAY_VOTE.
+    * Public messages only emit in the day phases (discussion, vote, nomination,
+      defense, trial vote).
     * Private messages only emit for mafia seats in the mafia-channel phases.
     * Structured actions only emit when the action type matches the phase.
     """
     events: list[dict[str, Any]] = []
     seat_id = seat.public_player_id
 
-    if response.public_message and phase_kind in (PhaseKind.DAY_DISCUSSION, PhaseKind.DAY_VOTE):
+    if response.public_message and phase_kind in _PUBLIC_MESSAGE_PHASE_KINDS:
         round_index = discussion_round if phase_kind is PhaseKind.DAY_DISCUSSION else None
         events.append(
             {
@@ -1140,6 +1162,28 @@ def _submission_events_for(
                     "visibility": "PUBLIC",
                     "actor_player_id": seat_id,
                     "payload": {"target": None, "is_abstain": True},
+                }
+            )
+    elif phase_kind is PhaseKind.DAY_NOMINATION:
+        if action.type is ActionType.NOMINATE:
+            events.append(
+                {
+                    "event_type": "NominationSubmitted",
+                    "phase": phase_id,
+                    "visibility": "PUBLIC",
+                    "actor_player_id": seat_id,
+                    "payload": {"target": action.target},
+                }
+            )
+    elif phase_kind is PhaseKind.DAY_TRIAL_VOTE:
+        if action.type in (ActionType.GUILTY, ActionType.INNOCENT, ActionType.ABSTAIN):
+            events.append(
+                {
+                    "event_type": "TrialVoteSubmitted",
+                    "phase": phase_id,
+                    "visibility": "PUBLIC",
+                    "actor_player_id": seat_id,
+                    "payload": {"verdict": action.type.value},
                 }
             )
     elif phase_kind is PhaseKind.NIGHT_ACTIONS:
@@ -1237,10 +1281,28 @@ def _submission_events_for(
     return events
 
 
+def _eliminated_payload(
+    public_player_id: str,
+    role: Role | None,
+    faction: Faction | None,
+    cause: str,
+    reveal_role_on_death: bool,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"public_player_id": public_player_id, "cause": cause}
+    if role is not None:
+        payload["role"] = role.value
+    if faction is not None:
+        payload["faction"] = faction.value
+    if reveal_role_on_death:
+        payload["role_revealed"] = True
+    return payload
+
+
 def _resolve_day_vote_events(
     state: GameState,
     responses: Mapping[str, AgentResponse],
     phase_id: str,
+    reveal_role_on_death: bool = False,
 ) -> list[dict[str, Any]]:
     submissions = {sid: r.action for sid, r in responses.items()}
     result = resolve_day_vote(state, submissions)
@@ -1272,12 +1334,86 @@ def _resolve_day_vote_events(
                     "phase": phase_id,
                     "visibility": "PUBLIC",
                     "actor_player_id": None,
-                    "payload": {
-                        "public_player_id": result.eliminated,
-                        "role": target_seat.role.value,
-                        "faction": target_seat.faction.value,
-                        "cause": CAUSE_DAY_VOTE,
-                    },
+                    "payload": _eliminated_payload(
+                        result.eliminated,
+                        target_seat.role,
+                        target_seat.faction,
+                        CAUSE_DAY_VOTE,
+                        reveal_role_on_death,
+                    ),
+                }
+            )
+    return events
+
+
+def _resolve_nomination_events(
+    state: GameState,
+    responses: Mapping[str, AgentResponse],
+    phase_id: str,
+    threshold: int,
+) -> list[dict[str, Any]]:
+    submissions = {sid: r.action for sid, r in responses.items()}
+    result = resolve_nominations(state, submissions, threshold)
+    return [
+        {
+            "event_type": "NominationResolved",
+            "phase": phase_id,
+            "visibility": "PUBLIC",
+            "actor_player_id": None,
+            "payload": {
+                "accused": result.accused,
+                "nomination_tally": dict(result.nomination_tally),
+                "reason": result.reason,
+            },
+        }
+    ]
+
+
+def _resolve_trial_events(
+    state: GameState,
+    responses: Mapping[str, AgentResponse],
+    phase_id: str,
+    reveal_role_on_death: bool,
+) -> list[dict[str, Any]]:
+    accused = state.accused
+    if accused is None:
+        return []
+    submissions = {sid: r.action for sid, r in responses.items()}
+    result = resolve_trial_vote(state, accused, submissions)
+    events: list[dict[str, Any]] = [
+        {
+            "event_type": "TrialResolved",
+            "phase": phase_id,
+            "visibility": "PUBLIC",
+            "actor_player_id": None,
+            "payload": {
+                "accused": result.accused,
+                "guilty": result.guilty,
+                "innocent": result.innocent,
+                "abstain": result.abstain,
+                "eligible_voters": result.eligible_voters,
+                "guilty_threshold": result.guilty_threshold,
+                "eliminated": result.eliminated,
+                "reason": result.reason,
+            },
+        }
+    ]
+    if result.eliminated is not None:
+        seat = state.seat_by_public_id(result.eliminated)
+        if seat is not None:
+            events.append(
+                {
+                    "event_type": "PlayerEliminated",
+                    "phase": phase_id,
+                    "visibility": "PUBLIC",
+                    "actor_player_id": None,
+                    "payload": _eliminated_payload(
+                        result.eliminated,
+                        seat.role,
+                        seat.faction,
+                        CAUSE_DAY_VOTE,
+                        reveal_role_on_death,
+                    ),
                 }
             )
     return events
@@ -1287,6 +1423,7 @@ def _resolve_night_events(
     state: GameState,
     responses: Mapping[str, AgentResponse],
     phase_id: str,
+    reveal_role_on_death: bool = False,
 ) -> list[dict[str, Any]]:
     submissions = {sid: r.action for sid, r in responses.items()}
     night = resolve_night(state, submissions)
@@ -1321,21 +1458,19 @@ def _resolve_night_events(
             None,
         )
         if death_reveal is not None:
-            payload: dict[str, Any] = {
-                "public_player_id": death_reveal.public_player_id,
-                "cause": CAUSE_NIGHT_KILL,
-            }
-            if death_reveal.role is not None:
-                payload["role"] = death_reveal.role.value
-            if death_reveal.faction is not None:
-                payload["faction"] = death_reveal.faction.value
             events.append(
                 {
                     "event_type": "PlayerEliminated",
                     "phase": phase_id,
                     "visibility": "PUBLIC",
                     "actor_player_id": None,
-                    "payload": payload,
+                    "payload": _eliminated_payload(
+                        death_reveal.public_player_id,
+                        death_reveal.role,
+                        death_reveal.faction,
+                        CAUSE_NIGHT_KILL,
+                        reveal_role_on_death,
+                    ),
                 }
             )
     if night.detective_finding is not None:
@@ -1411,6 +1546,8 @@ async def drive_game_loop(
     the same deterministic game loop but supplies a human-aware tick wrapper.
     """
     ruleset = _ruleset_for_config(config)
+    reveal_role_on_death = bool(getattr(ruleset, "REVEAL_ROLE_ON_DEATH", False))
+    nomination_threshold = int(getattr(ruleset, "NOMINATION_THRESHOLD", 2))
     phase_timeout_s = effective_phase_timeout_s(config.timeout_s, adapter)
     if phase_timeout_s != config.timeout_s:
         _logger.warning(
@@ -1490,23 +1627,28 @@ async def drive_game_loop(
         )
 
         seats = assign_roles(config.game_seed, ruleset)
+        roles_payload: dict[str, Any] = {
+            "assignments": [
+                {
+                    "public_player_id": s.public_player_id,
+                    "seat_index": s.seat_index,
+                    "role": s.role.value,
+                    "faction": s.faction.value,
+                }
+                for s in seats
+            ],
+        }
+        if config.seat_names is not None:
+            roles_payload["seat_names"] = validate_seat_names(
+                config.seat_names, [s.public_player_id for s in seats]
+            )
         state = await emit_and_persist(
             {
                 "event_type": "RolesAssigned",
                 "phase": "SETUP",
                 "visibility": "SYSTEM",
                 "actor_player_id": None,
-                "payload": {
-                    "assignments": [
-                        {
-                            "public_player_id": s.public_player_id,
-                            "seat_index": s.seat_index,
-                            "role": s.role.value,
-                            "faction": s.faction.value,
-                        }
-                        for s in seats
-                    ],
-                },
+                "payload": roles_payload,
             },
             state,
         )
@@ -1618,10 +1760,24 @@ async def drive_game_loop(
                         state = await emit_and_persist(body, state)
 
                 if current_phase.kind is PhaseKind.DAY_VOTE:
-                    for body in _resolve_day_vote_events(state, responses, phase_id):
+                    for body in _resolve_day_vote_events(
+                        state, responses, phase_id, reveal_role_on_death
+                    ):
+                        state = await emit_and_persist(body, state)
+                elif current_phase.kind is PhaseKind.DAY_NOMINATION:
+                    for body in _resolve_nomination_events(
+                        state, responses, phase_id, nomination_threshold
+                    ):
+                        state = await emit_and_persist(body, state)
+                elif current_phase.kind is PhaseKind.DAY_TRIAL_VOTE:
+                    for body in _resolve_trial_events(
+                        state, responses, phase_id, reveal_role_on_death
+                    ):
                         state = await emit_and_persist(body, state)
                 elif current_phase.kind is PhaseKind.NIGHT_ACTIONS:
-                    for body in _resolve_night_events(resolution_state, responses, phase_id):
+                    for body in _resolve_night_events(
+                        resolution_state, responses, phase_id, reveal_role_on_death
+                    ):
                         state = await emit_and_persist(body, state)
 
                 state = await emit_and_persist(
@@ -1652,7 +1808,7 @@ async def drive_game_loop(
                 )
                 break
 
-            current_phase = next_phase(current_phase, ruleset)
+            current_phase = next_phase_for_state(state, ruleset)
             await asyncio.sleep(0)
 
         _logger.info(

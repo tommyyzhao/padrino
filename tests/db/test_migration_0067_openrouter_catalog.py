@@ -14,6 +14,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 from padrino.db.models import CatalogSnapshot, ModelCatalogEntry, ModelProbeEvidence
+from tests.db._heads import EXPECTED_HEAD
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
@@ -95,7 +96,7 @@ def _index_names(db_path: Path, table_name: str) -> set[str]:
 def test_0067_follows_0066_linearly() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
 
-    assert script.get_heads() == ["0075"]
+    assert script.get_heads() == [EXPECTED_HEAD]
     assert script.get_revision("0068").down_revision == "0067"
     assert script.get_revision("0067").down_revision == "0066"
     assert script.get_revision("0066").down_revision == "0065"

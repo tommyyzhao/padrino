@@ -274,13 +274,45 @@ def ranked_audit(
     typer.echo(json.dumps(asyncio.run(_run()), indent=2, sort_keys=True))
 
 
+@app.command("batch-plan")
+def batch_plan(
+    models: str = typer.Option(..., "--models", help="Comma-separated gateway model slugs."),
+    games: int = typer.Option(..., "--games", min=1, help="Number of games to plan."),
+    ruleset: str = typer.Option("mini7_v1", "--ruleset", help="Ruleset id."),
+    seed_prefix: str = typer.Option(..., "--seed-prefix", help="Seeds are <prefix>-gNN."),
+    out: Path | None = typer.Option(None, "--out", help="Write JSON here; default stdout."),
+) -> None:
+    """Plan role-balanced showcase seating for a batch as JSON, no I/O beyond --out."""
+    from padrino.showcase import build_batch_plan
+
+    try:
+        plan = build_batch_plan(
+            [slug.strip() for slug in models.split(",")],
+            games=games,
+            ruleset_id=ruleset,
+            seed_prefix=seed_prefix,
+        )
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from None
+    text = json.dumps(plan, indent=2, sort_keys=True) + "\n"
+    if out is None:
+        typer.echo(text, nl=False)
+    else:
+        out.write_text(text, encoding="utf-8")
+
+
 @app.command("showcase")
 def showcase(
     models: list[str] = typer.Argument(
-        ...,
-        metavar="MODEL [MODEL ...]",
-        help="Seven gateway model slugs in seat order; duplicates allowed.",
+        None,
+        metavar="[MODEL ...]",
+        help="Seven gateway model slugs in seat order; duplicates allowed. Omit with --plan.",
     ),
+    plan: Path | None = typer.Option(
+        None, "--plan", help="batch-plan JSON; run the game at --game-index."
+    ),
+    game_index: int | None = typer.Option(None, "--game-index", help="Game index in --plan."),
     db_url: str = typer.Option(
         "sqlite+aiosqlite:///./padrino-showcase.db",
         "--db-url",
@@ -306,11 +338,22 @@ def showcase(
         "--language",
         help="Public chat language rule for showcase prompts only; 'none' disables it.",
     ),
+    no_seat_names: bool = typer.Option(
+        False,
+        "--no-seat-names",
+        help="Show bare P0N seat ids, not reporting names (v1 replication runs).",
+    ),
 ) -> None:
     """Run one anonymous, unranked AI showcase for localhost viewing."""
-    from padrino.showcase import ShowcaseError, run_showcase
+    from padrino.showcase import ShowcaseError, load_batch_game, run_showcase
 
     try:
+        if plan is not None:
+            if models or game_index is None or seed is not None:
+                raise ShowcaseError("--plan needs --game-index and no MODEL or --seed arguments")
+            models, seed = load_batch_game(plan, game_index)
+        elif not models:
+            raise ShowcaseError("Give seven MODEL slugs, or --plan with --game-index")
         asyncio.run(
             run_showcase(
                 models,
@@ -319,6 +362,7 @@ def showcase(
                 seed=seed,
                 key_ref=key_ref,
                 language=None if language.lower() == "none" else language,
+                use_seat_names=not no_seat_names,
             )
         )
     except ShowcaseError as exc:
@@ -354,7 +398,7 @@ def mafia2video(
         help="Gemini API key(s) for voices and score, comma-separated (env:VAR or file:/path).",
     ),
     tts_model: str | None = typer.Option(
-        None, "--tts-model", help="Gemini TTS model for every voice (default: best available)."
+        None, "--tts-model", help="Gemini TTS model for every voice (one model per film)."
     ),
     director: str = typer.Option("cc/claude-opus-5-5", "--director", help="Director model slug."),
     checker: str = typer.Option(
@@ -365,6 +409,12 @@ def mafia2video(
     preview: bool = typer.Option(False, "--preview", help="Render at half resolution."),
     stop_after: str | None = typer.Option(
         None, "--stop-after", help="Stop after: script, timeline or audio."
+    ),
+    no_polish: bool = typer.Option(
+        False, "--no-polish", help="Skip the director: deterministic plan only."
+    ),
+    allow_unverified: bool = typer.Option(
+        False, "--allow-unverified", help="Ship clips whose listening QA could not run."
     ),
 ) -> None:
     """Turn a recorded game into a narrated film-noir documentary (needs the video extra)."""
@@ -386,6 +436,8 @@ def mafia2video(
             workers=workers,
             scale=0.5 if preview else 1.0,
             stop_after=stop_after,
+            polish=not no_polish,
+            allow_unverified=allow_unverified,
         )
     )
     typer.echo(str(path))
@@ -980,6 +1032,130 @@ def smoke_localhost(
     typer.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     if not result.succeeded:
         raise typer.Exit(code=1)
+
+
+reporting_names_app = typer.Typer(
+    name="reporting-names",
+    help="List and assign persistent pseudonymous reporting names per model.",
+    no_args_is_help=True,
+)
+app.add_typer(reporting_names_app, name="reporting-names")
+
+_REPORTING_DB_URL = typer.Option(
+    "sqlite+aiosqlite:///./padrino.db",
+    "--db-url",
+    envvar="PADRINO_DB_URL",
+    help="SQLAlchemy async URL for the Padrino database.",
+)
+
+
+@reporting_names_app.command("list")
+def reporting_names_list(db_url: str = _REPORTING_DB_URL) -> None:
+    """Print each canonical model key with its reporting name."""
+    from padrino.db.base import create_engine
+    from padrino.reporting.registry import list_reporting_names
+
+    async def _run() -> list[tuple[str, str]]:
+        engine = create_engine(db_url)
+        try:
+            return await list_reporting_names(engine)
+        finally:
+            await engine.dispose()
+
+    for key, name in asyncio.run(_run()):
+        typer.echo(f"{name}\t{key}")
+
+
+@reporting_names_app.command("assign")
+def reporting_names_assign(
+    canonical_key: str = typer.Argument(
+        ..., help="Canonical model key, e.g. gateway/cc/claude-haiku-5-5."
+    ),
+    db_url: str = _REPORTING_DB_URL,
+) -> None:
+    """Assign a reporting name, or print the existing one. Never reassigns."""
+    from padrino.db.base import create_engine
+    from padrino.reporting.registry import assign_reporting_name
+
+    async def _run() -> str:
+        engine = create_engine(db_url)
+        try:
+            return await assign_reporting_name(engine, canonical_key)
+        finally:
+            await engine.dispose()
+
+    typer.echo(asyncio.run(_run()))
+
+
+@game_app.command("reap-orphans")
+def game_reap_orphans(
+    db_url: str = _REPORTING_DB_URL,
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Mark orphans FAILED with last_error_kind=orphaned. Default is dry-run.",
+    ),
+) -> None:
+    """List RUNNING games with no GameTerminated and no live lease."""
+    from datetime import UTC, datetime
+
+    from padrino.db.base import create_engine, create_session_factory
+    from padrino.db.game_status import GAME_STATUS_FAILED
+    from padrino.ops.reap_orphans import reap_orphans
+
+    async def _run() -> list[str]:
+        engine = create_engine(db_url)
+        try:
+            factory = create_session_factory(engine)
+            async with factory() as session, session.begin():
+                reports = await reap_orphans(session, now=datetime.now(UTC), apply=apply)
+            return [f"{r.game_id}\t{r.last_event_type or '-'}" for r in reports]
+        finally:
+            await engine.dispose()
+
+    lines = asyncio.run(_run())
+    verb = GAME_STATUS_FAILED if apply else "would fail"
+    for line in lines:
+        typer.echo(f"{verb}\t{line}")
+    typer.echo(f"{len(lines)} orphan(s){'' if apply else ' (dry-run; pass --apply)'}")
+
+
+@app.command("ingest")
+def ingest_batch(
+    src: str = typer.Option(..., "--from", help="Source batch SQLAlchemy URL (read-only)."),
+    dst: str = typer.Option(
+        ..., "--to", help="Central ledger SQLAlchemy URL (migrated, then written)."
+    ),
+    invalid_reason: str | None = typer.Option(
+        None,
+        "--invalid-reason",
+        help="Mark every copied game valid_for_stats=false with this reason.",
+    ),
+) -> None:
+    """Idempotently copy one batch DB into the central ledger DB."""
+    from padrino.ops.ingest import ingest
+
+    counts = asyncio.run(ingest(src, dst, invalid_reason=invalid_reason))
+    for c in counts:
+        typer.echo(f"{c.table}\tsource={c.source_rows}\tinserted={c.inserted}\tmatched={c.matched}")
+
+
+ledger_app = typer.Typer(help="Central ledger utilities.", no_args_is_help=True)
+app.add_typer(ledger_app, name="ledger")
+
+
+@ledger_app.command("export-d1")
+def ledger_export_d1(
+    src: Path = typer.Option(..., "--from", help="SQLite ledger file (read-only)."),
+    out: Path = typer.Option(..., "--out", help="Empty directory to write schema and chunks."),
+) -> None:
+    """Write D1-importable schema.sql and INSERT OR IGNORE data chunks."""
+    from padrino.ops.ledger_export import export_d1
+
+    report = export_d1(src, out)
+    for table, count in report.row_counts.items():
+        typer.echo(f"{table}\trows={count}")
+    typer.echo(f"chunks={len(report.data_files)} out={report.out_dir}")
 
 
 if __name__ == "__main__":

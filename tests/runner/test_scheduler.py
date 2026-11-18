@@ -1530,6 +1530,9 @@ def test_failed_game_status_literal_is_only_hardcoded_in_shared_status_module() 
     root = Path("src/padrino")
     hits: list[tuple[str, int]] = []
     for path in root.rglob("*.py"):
+        # Migrations are frozen SQL history; they must not import runtime constants.
+        if "db/migrations/" in path.as_posix():
+            continue
         text = path.read_text(encoding="utf-8")
         for match in re.finditer(r"[\"']FAILED[\"']", text):
             hits.append((path.as_posix(), text.count("\n", 0, match.start()) + 1))

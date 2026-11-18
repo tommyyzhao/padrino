@@ -62,7 +62,12 @@ class CadenceProfile:
             if round_number < 1 or round_number > len(self.discussion_rounds):
                 raise ValueError(f"invalid_discussion_round:{round_number}")
             return self.discussion_rounds[round_number - 1]
-        if phase_kind is PhaseKind.DAY_VOTE:
+        if phase_kind in (
+            PhaseKind.DAY_VOTE,
+            PhaseKind.DAY_NOMINATION,
+            PhaseKind.DAY_DEFENSE,
+            PhaseKind.DAY_TRIAL_VOTE,
+        ):
             return self.day_vote
         if phase_kind is PhaseKind.NIGHT_MAFIA_DISCUSSION:
             return self.mafia_discussion

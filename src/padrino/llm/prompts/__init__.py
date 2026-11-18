@@ -73,6 +73,7 @@ class PromptTemplate(BaseModel):
 
 _BUNDLED_PROMPT_DIRS: Final[dict[str, str]] = {
     "mini7_v1": "mini7_v1",
+    "mini7_v2": "mini7_v2",
     "bench10_v1": "bench10_v1",
     "roleblock10_v1": "bench10_v1",
     "deception13_v1": "bench10_v1",

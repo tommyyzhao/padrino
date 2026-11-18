@@ -80,6 +80,24 @@ def strip_forbidden(value: Any, forbidden: frozenset[str] | None = None) -> Any:
     return value
 
 
+def _project_payload(event: Mapping[str, Any], forbidden: frozenset[str]) -> dict[str, Any]:
+    payload = event.get("payload", {})
+    stripped = strip_forbidden(payload, forbidden)
+    if not isinstance(stripped, dict):
+        stripped = {}
+    # A flip-on-death ruleset (mini7_v2) marks its PlayerEliminated events with
+    # ``role_revealed``: the flip is public game state, not a hidden role.
+    if (
+        event.get("event_type") == "PlayerEliminated"
+        and isinstance(payload, Mapping)
+        and payload.get("role_revealed") is True
+    ):
+        for key in ("role", "faction"):
+            if key in payload:
+                stripped[key] = payload[key]
+    return stripped
+
+
 def project_event_for_spectator(event: Mapping[str, Any]) -> dict[str, Any] | None:
     """Project one stored event for a live (non-terminal) spectator view.
 
@@ -91,10 +109,7 @@ def project_event_for_spectator(event: Mapping[str, Any]) -> dict[str, Any] | No
     visibility = str(event.get("visibility", "")).upper()
     if visibility != SPECTATOR_VISIBLE_VISIBILITY:
         return None
-    stripped = strip_forbidden(event.get("payload", {}))
-    if not isinstance(stripped, dict):
-        stripped = {}
-    return {**event, "payload": stripped}
+    return {**event, "payload": _project_payload(event, SPECTATOR_FORBIDDEN_PAYLOAD_KEYS)}
 
 
 def project_events_for_spectator(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -138,10 +153,7 @@ def project_event_for_spectator_mode(
         if is_anonymous(identity_mode)
         else SPECTATOR_TRANSPARENT_FORBIDDEN_PAYLOAD_KEYS
     )
-    stripped = strip_forbidden(event.get("payload", {}), forbidden)
-    if not isinstance(stripped, dict):
-        stripped = {}
-    return {**event, "payload": stripped}
+    return {**event, "payload": _project_payload(event, forbidden)}
 
 
 def project_events_for_spectator_mode(

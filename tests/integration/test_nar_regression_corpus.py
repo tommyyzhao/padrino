@@ -23,6 +23,7 @@ from padrino.core.rulesets import (
     get_ruleset,
     jester8_v1,
     mini7_v1,
+    mini7_v2,
     ninja13_v1,
     roleblock10_v1,
     sk12_v1,
@@ -138,6 +139,21 @@ def _mini7_town_win_adapter() -> DeterministicMockAdapter:
             detective_id=detective_id,
         )
     )
+
+
+def _mini7_v2_town_win_adapter() -> DeterministicMockAdapter:
+    from tests.v2_helpers import town_win_actions, v2_script
+
+    roster, actions = town_win_actions("nar-corpus-mini7-v2-town")
+    return DeterministicMockAdapter(v2_script(roster.all, actions))
+
+
+def _assert_mini7_v2_town_actions(outcome: GameOutcome) -> None:
+    trials = _payloads(outcome, "TrialResolved")
+    assert [t["reason"] for t in trials] == ["guilty_majority", "guilty_majority"]
+    deaths = _payloads(outcome, "PlayerEliminated")
+    assert len(deaths) == 3
+    assert all(d.get("role_revealed") is True and "role" in d for d in deaths)
 
 
 def _bench10_draw_adapter() -> NoopMockAdapter:
@@ -386,6 +402,20 @@ CANONICAL_BASELINE_CASES: tuple[_CorpusCase, ...] = (
         final_event_hash="eec38c7621abd36729aa812e754f0911e1ac6459f26735ba0d2d9a520cf449a6",
         event_hash_chain_sha256="9f0788ff797ad826d2c64a2d2d838908c3f2a1648abd5fb1af4582d80a22a21f",
         assertion=_assert_mini7_town_actions,
+        real_action=True,
+    ),
+    _CorpusCase(
+        ruleset_id=mini7_v2.RULESET_ID,
+        case_id="mini7_v2_town",
+        game_id="G-NAR-MINI7-V2-TOWN",
+        seed="nar-corpus-mini7-v2-town",
+        adapter_factory=_mini7_v2_town_win_adapter,
+        terminal_result="TOWN",
+        terminal_reason="ALL_MAFIA_ELIMINATED",
+        event_count=63,
+        final_event_hash="43c554f2f5b16ec410c55a9e06a5d45bfb8f558dba512f4dcf5e9af8b10554bc",
+        event_hash_chain_sha256="dcddfbedd81f2749edef8163eab2efdb8ed1cdcd0c94ce8c7098bec4e9530d72",
+        assertion=_assert_mini7_v2_town_actions,
         real_action=True,
     ),
     _CorpusCase(

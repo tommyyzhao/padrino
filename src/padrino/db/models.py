@@ -451,6 +451,15 @@ class Game(Base):
         JSON(none_as_null=True), nullable=True
     )
     rules_snapshot_hash: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Migration 0076: run metadata for the reporting ledger.
+    git_sha: Mapped[str | None] = mapped_column(String, nullable=True)
+    git_dirty: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    gateway_base_host: Mapped[str | None] = mapped_column(String, nullable=True)
+    gateway_headers: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
+    valid_for_stats: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    valid_for_stats_reason: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 class GameSeat(Base):
@@ -490,6 +499,10 @@ class GameSeat(Base):
     occupant_principal_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("principals.id"), nullable=True
     )
+    # Migration 0076: per-seat run metadata for the reporting ledger.
+    params_sent: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    reasoning_effort: Mapped[str | None] = mapped_column(String, nullable=True)
+    served_model: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 class GameEvent(Base):

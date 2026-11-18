@@ -44,6 +44,13 @@
     for (let y = -oy; y < H; y += sz) for (let x = -ox; x < W; x += sz) ctx.drawImage(img, x, y, sz, sz);
   };
 
+  // lite: ONE texture pass with larger tiles (fewer, larger blits); same look at low alpha, ~half the fill cost
+  FX.smokeLite = (ctx, t, alpha, seed = 0) => {
+    ctx.save(); ctx.globalCompositeOperation = 'screen'; ctx.globalAlpha = alpha;
+    tile(ctx, cache.smokeB, t * 12 + seed * 71, -t * 13 + seed * 29, 1920);
+    ctx.restore();
+  };
+
   FX.smoke = (ctx, t, alpha, tint = '#ffffff', seed = 0) => {
     ctx.save();
     ctx.globalCompositeOperation = 'screen';

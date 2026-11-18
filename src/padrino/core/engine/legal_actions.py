@@ -36,6 +36,7 @@ _NOOP_ONLY = LegalActions(allowed_action_types=[ActionType.NOOP], legal_targets=
 TARGETED_ACTION_TYPES = frozenset(
     {
         ActionType.VOTE,
+        ActionType.NOMINATE,
         ActionType.MAFIA_KILL,
         ActionType.PROTECT,
         ActionType.INVESTIGATE,
@@ -92,6 +93,26 @@ def legal_actions_for(state: GameState, seat: Seat) -> LegalActions:
         return LegalActions(
             allowed_action_types=[ActionType.VOTE, ActionType.ABSTAIN],
             legal_targets=targets,
+        )
+
+    if kind is PhaseKind.DAY_NOMINATION:
+        return LegalActions(
+            allowed_action_types=[ActionType.NOMINATE, ActionType.NOOP],
+            legal_targets=_living_others(state, seat),
+        )
+
+    if kind is PhaseKind.DAY_DEFENSE:
+        # Only the accused acts; everyone else is not prompted at all.
+        if seat.public_player_id == state.accused:
+            return _NOOP_ONLY
+        return _EMPTY
+
+    if kind is PhaseKind.DAY_TRIAL_VOTE:
+        if state.accused is None or seat.public_player_id == state.accused:
+            return _EMPTY
+        return LegalActions(
+            allowed_action_types=[ActionType.GUILTY, ActionType.INNOCENT, ActionType.ABSTAIN],
+            legal_targets=[],
         )
 
     if kind is PhaseKind.NIGHT_0_MAFIA_INTRO or kind is PhaseKind.NIGHT_MAFIA_DISCUSSION:

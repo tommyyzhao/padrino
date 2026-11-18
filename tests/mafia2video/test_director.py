@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
-
 from padrino.mafia2video.cast import build_cast, pretty_name
-from padrino.mafia2video.director import assemble, direct, locate
-from padrino.mafia2video.schema import GameMeta, LineBeat, NightBeat, OutroBeat, RevealBeat
+from padrino.mafia2video.director import locate
+from padrino.mafia2video.plan import PlanConfig, build_plan
+from padrino.mafia2video.schema import GameMeta, NightBeat, OutroBeat, RevealBeat
 from padrino.mafia2video.skeleton import build_skeleton
 from padrino.mafia2video.source import EventRecord, GameRecord, SeatRecord, Thought
 from padrino.mafia2video.timeline import layout, plan_clips, speakable
@@ -108,32 +106,6 @@ def _record() -> GameRecord:
     )
 
 
-def _reply(skeleton_ids: list[str], **over: object) -> dict[str, object]:
-    edl: list[dict[str, object]] = [
-        {"kind": "line", "seq": 14, "excerpts": ["I am the detective."]}
-    ]
-    for bid in skeleton_ids:
-        edl.append({"kind": "beat", "id": bid, "narration": [f"Over {bid}."]})
-        if bid == "phase-day_1":
-            edl.append({"kind": "line", "seq": 2, "excerpts": ["I have no info yet - let's talk"]})
-            edl.append({"kind": "line", "seq": 3, "excerpts": ["vote P02"]})
-        if bid == "phase-night_1":
-            edl.append(
-                {
-                    "kind": "thought",
-                    "seat": "P03",
-                    "phase": "NIGHT_1_ACTIONS",
-                    "excerpts": ["Kill the detective"],
-                }
-            )
-    return {
-        "title": "Test Noir",
-        "subtitle": "s",
-        "cast_intros": {"P01": "The doctor."},
-        "edl": edl,
-    } | over
-
-
 def test_cast_names_voices_and_fates() -> None:
     cast = build_cast(_record())
     assert [c.model_name for c in cast] == [
@@ -167,75 +139,19 @@ def test_locate_is_typography_tolerant_but_exact() -> None:
     assert locate("I have info", src) is None
 
 
-def test_assemble_accepts_valid_edl_and_builds_layout() -> None:
+def test_layout_is_one_clock_with_no_overlaps() -> None:
     record = _record()
     cast = build_cast(record)
-    skeleton = build_skeleton(record, cast)
-    script, errors = assemble(_reply([b.id for b in skeleton]), record, cast, skeleton)
-    assert errors == [] and script is not None
-    lines = [b for b in script.beats if isinstance(b, LineBeat)]
-    assert [(b.seat, b.channel) for b in lines] == [
-        ("P04", "public"),
-        ("P01", "public"),
-        ("P03", "mafia"),
-        ("P03", "thought"),
-    ]
-    assert script.beats[0].kind == "line"  # cold open survives
-    assert isinstance(script.beats[-1], OutroBeat) and script.beats[-1].credits
-
+    script = build_plan(record, cast, PlanConfig(max_thoughts=2, min_thoughts=0))
     specs = plan_clips(script, narrator_voice="Charon", narrator_style="noir")
     tl = layout(script, specs, {s.id: 1.0 for s in specs})
     assert tl.duration > 0 and len(tl.clips) == len(specs)
     starts = [c.t0 for c in tl.clips]
-    assert starts == sorted(starts)  # one clock, no overlaps by construction
+    assert starts == sorted(starts)
     assert all(a.t1 <= b.t0 + 1e-6 for a, b in zip(tl.clips, tl.clips[1:], strict=False))
     reveal_p03 = next(tb for tb in tl.beats if tb.beat.id == "reveal-p03")
     assert "P02" in reveal_p03.state.dead and "P03" in reveal_p03.state.alive
-
-
-def test_assemble_rejects_invented_quotes_misplaced_lines_and_missing_beats() -> None:
-    record = _record()
-    cast = build_cast(record)
-    skeleton = build_skeleton(record, cast)
-    ids = [b.id for b in skeleton]
-    bad = _reply(ids)
-    bad["edl"] += [  # type: ignore[operator]
-        {"kind": "line", "seq": 2, "excerpts": ["I am secretly the doctor"]},
-        {"kind": "line", "seq": 2, "excerpts": ["Morning, all."]},
-    ]
-    _, errors = assemble(bad, record, cast, skeleton)
-    assert any("not found verbatim" in e for e in errors)
-    assert any("outside its beats" in e for e in errors)  # seq 2 after the outro
-    _, errors = assemble(_reply(ids[:-2]), record, cast, skeleton)
-    assert any("skeleton ids" in e for e in errors)
-    _, errors = assemble(_reply(ids), record, cast, skeleton, max_words=10)
-    assert any("too long" in e for e in errors)
-
-
-def test_direct_repairs_then_fact_checks() -> None:
-    record = _record()
-    cast = build_cast(record)
-    ids = [b.id for b in build_skeleton(record, cast)]
-    replies = iter(["not json", json.dumps(_reply(ids)), json.dumps(_reply(ids))])
-    checks = iter(
-        [
-            '{"problems": [{"beat": "verdict", "sentence": "x", "why": "y", "fix": "z"}]}',
-            '{"problems": []}',
-        ]
-    )
-    prompts: list[str] = []
-
-    async def complete(system: str, user: str) -> str:
-        prompts.append(user)
-        return next(replies)
-
-    async def checker(system: str, user: str) -> str:
-        return next(checks)
-
-    script, transcript = asyncio.run(direct(record, cast, complete, checker=checker))
-    assert script.title == "Test Noir"
-    assert "reply was not a JSON object" in prompts[1] and "fact-check [verdict]" in prompts[2]
-    assert len([t for t in transcript if "reply" in t]) == 3
+    assert isinstance(script.beats[-1], OutroBeat) and script.beats[-1].credits
 
 
 def test_speakable_expands_log_shorthand_only() -> None:

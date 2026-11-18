@@ -2,7 +2,7 @@
 
 Both the deterministic mock adapter (US-025) and the human adapter (US-137)
 need to drive :func:`padrino.core.agents.coercion.coerce_response_failure`, which
-is keyed on the phase *kind* (``DAY_VOTE`` collapses to ``ABSTAIN``; everything
+is keyed on the phase *kind* (the vote kinds collapse to ``ABSTAIN``; everything
 else to ``NOOP``). The observation only carries the canonical phase *id* string,
 so this module maps that id back to a :class:`Phase` with the right kind / day /
 round. Centralising it keeps the two adapters from drifting apart.
@@ -29,6 +29,12 @@ def phase_kind_for(phase_id: str) -> PhaseKind:
         return _PHASE_KIND_BY_PREFIX[phase_id]
     if "_DISCUSSION_ROUND_" in phase_id:
         return PhaseKind.DAY_DISCUSSION
+    if phase_id.endswith("_TRIAL_VOTE"):
+        return PhaseKind.DAY_TRIAL_VOTE
+    if phase_id.endswith("_NOMINATION"):
+        return PhaseKind.DAY_NOMINATION
+    if phase_id.endswith("_DEFENSE"):
+        return PhaseKind.DAY_DEFENSE
     if phase_id.endswith("_VOTE"):
         return PhaseKind.DAY_VOTE
     if phase_id.endswith("_MAFIA_DISCUSSION"):

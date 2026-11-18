@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterable
-from typing import Annotated, Final, Protocol
+from typing import Annotated, Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
@@ -211,6 +211,12 @@ class GameRulesSnapshot(_FrozenModel):
     message_limits: MessageLimitSnapshot
     cadence_id: StrictStr
     agent_response_policy: AgentResponsePolicySnapshot
+    # Day/death rules beyond the v1 baseline (mini7_v2). The defaults are v1's
+    # and are left OUT of the canonical dict, so every pre-existing rules hash is
+    # unchanged; a non-default value changes the hash.
+    day_structure: Literal["PLURALITY", "NOMINATION_TRIAL"] = "PLURALITY"
+    reveal_role_on_death: bool = False
+    nomination_threshold: PositiveInt = 2
 
     @field_validator("ruleset_id")
     @classmethod
@@ -359,6 +365,18 @@ class GameRulesSnapshot(_FrozenModel):
         return self.agent_response_policy.llm_timeout_seconds
 
     @property
+    def DAY_STRUCTURE(self) -> str:
+        return self.day_structure
+
+    @property
+    def REVEAL_ROLE_ON_DEATH(self) -> bool:
+        return self.reveal_role_on_death
+
+    @property
+    def NOMINATION_THRESHOLD(self) -> int:
+        return self.nomination_threshold
+
+    @property
     def TEMPERATURE(self) -> float:
         return float(self.agent_response_policy.temperature)
 
@@ -444,12 +462,15 @@ def snapshot_from_ruleset(
             temperature=str(ruleset.TEMPERATURE),
             top_p=str(ruleset.TOP_P),
         ),
+        day_structure=getattr(ruleset, "DAY_STRUCTURE", "PLURALITY"),
+        reveal_role_on_death=bool(getattr(ruleset, "REVEAL_ROLE_ON_DEATH", False)),
+        nomination_threshold=getattr(ruleset, "NOMINATION_THRESHOLD", 2),
     )
 
 
 def canonical_rules_dict(snapshot: GameRulesSnapshot) -> dict[str, object]:
     """Return the JSON-native, sorted rules representation covered by the hash."""
-    return {
+    body: dict[str, object] = {
         "agent_response_policy": {
             "llm_timeout_seconds": snapshot.agent_response_policy.llm_timeout_seconds,
             "temperature": snapshot.agent_response_policy.temperature,
@@ -492,6 +513,12 @@ def canonical_rules_dict(snapshot: GameRulesSnapshot) -> dict[str, object]:
         "solo_factions": [faction.value for faction in snapshot.solo_factions],
         "win_conditions": [condition.to_canonical_dict() for condition in snapshot.win_conditions],
     }
+    if snapshot.day_structure != "PLURALITY":
+        body["day_structure"] = snapshot.day_structure
+        body["nomination_threshold"] = snapshot.nomination_threshold
+    if snapshot.reveal_role_on_death:
+        body["reveal_role_on_death"] = True
+    return body
 
 
 def canonical_rules_json(snapshot: GameRulesSnapshot) -> bytes:

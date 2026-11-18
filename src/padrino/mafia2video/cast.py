@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,10 @@ from padrino.mafia2video.schema import CastMember, Fate
 from padrino.mafia2video.source import GameRecord
 
 _DAY_RE = re.compile(r"_(\d+)_")
+
+
+class CastError(ValueError):
+    """The game cannot be cast; raised before any paid step."""
 
 
 def load_registry(path: Path | None = None) -> dict[str, Any]:
@@ -51,23 +56,40 @@ def _fates(record: GameRecord) -> dict[str, Fate]:
 
 
 def build_cast(
-    record: GameRecord, registry: dict[str, Any] | None = None
+    record: GameRecord,
+    registry: dict[str, Any] | None = None,
+    reporting_names: Mapping[str, str] | None = None,
 ) -> tuple[CastMember, ...]:
+    """Seats -> cast. ``reporting_names`` maps a seat's model slug to its persistent reporting name.
+
+    A model with no entry keeps ``name == ""`` and is shown by its model name. Raises ``CastError``
+    for a model no registry row matches, an unknown lab, or when the spare voices run out, so a
+    bad cast fails here and never after TTS has been paid for.
+    """
     reg = registry or load_registry()
     labs: dict[str, dict[str, str]] = reg["labs"]
     rows: list[dict[str, str]] = reg["models"]
     spare = list(reg.get("spare_voices", []))
+    names = reporting_names or {}
     fates = _fates(record)
     used: set[str] = set()
     cast: list[CastMember] = []
     for s in record.seats:
         row = next((r for r in rows if re.search(r["match"], s.model_slug)), None)
         if row is None:
-            row = {"lab": "", "voice": spare[0] if spare else "Iapetus", "style": "clear, even"}
-        lab = labs.get(row["lab"], {"name": "Unknown", "logo": "", "color": "#BBBBBB"})
+            raise CastError(f"{s.seat}: no models.yaml row matches {s.model_slug!r}; add one")
+        if row["lab"] not in labs:
+            raise CastError(f"{s.seat}: models.yaml lab {row['lab']!r} is not defined")
+        lab = labs[row["lab"]]
+        if not (
+            resources.files("padrino.mafia2video") / "assets" / "logos" / lab["logo"]
+        ).is_file():
+            raise CastError(f"{s.seat}: logo {lab['logo']!r} is missing from assets/logos")
         voice = row["voice"]
         if voice in used:  # same model in two seats: give the second a spare voice
-            voice = next((v for v in spare if v not in used), voice)
+            voice = next((v for v in spare if v not in used), "")
+            if not voice:
+                raise CastError(f"{s.seat}: no spare voice left; two seats would share a timbre")
         used.add(voice)
         cast.append(
             CastMember(
@@ -75,6 +97,7 @@ def build_cast(
                 seat_index=s.seat_index,
                 model_slug=s.model_slug,
                 model_name=pretty_name(s.model_slug, reg.get("names", {})),
+                name=names.get(s.model_slug, ""),
                 lab=lab["name"],
                 logo=lab["logo"],
                 color=lab["color"],

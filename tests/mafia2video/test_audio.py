@@ -22,10 +22,10 @@ from padrino.mafia2video.tts import (
     Exhausted,
     Gemini,
     KeyPool,
+    QuotaExhausted,
     Rejected,
     TTSError,
     assess,
-    cache_key,
     duration_limits,
     envelope,
     gemini_tts,
@@ -174,92 +174,100 @@ def test_gemini_tts_sniffs_wav_and_raw_pcm(tmp_path: Path) -> None:
         assert out.shape[1] == 1 and abs(len(out) - 0.3 * SR) < 5
 
 
-def test_gemini_429_cools_down_and_falls_back(tmp_path: Path) -> None:
+def _tts_ok(blob: bytes) -> httpx.Response:
+    data = base64.b64encode(blob).decode()
+    part = {"inlineData": {"mimeType": "audio/wav", "data": data}}
+    return httpx.Response(200, json={"candidates": [{"content": {"parts": [part]}}]})
+
+
+def _spec(cid: str = "c1", text: str = "hello there friend") -> ClipSpec:
+    return ClipSpec(
+        id=cid, beat_id="b", speaker="narrator", channel="narration", voice="Charon",
+        style="weary", text=text,
+    )  # fmt: skip
+
+
+def test_quota_exhaustion_stops_resumably_with_no_model_fallback(tmp_path: Path) -> None:
     seen: list[str] = []
+    quota = {
+        "error": {
+            "message": "retry in 1.0s",
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                    "violations": [
+                        {"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}
+                    ],
+                }
+            ],
+        }
+    }
+    state = {"spent": True}
+    tone = np.concatenate([_tone(1.2), np.zeros((SR // 2, 1), np.float32)])
 
     def handler(req: httpx.Request) -> httpx.Response:
-        model = req.url.path.split("/")[3].split(":")[0]
-        seen.append(model)
-        if model == "gemini-3.8-flash-tts":
-            return httpx.Response(
-                429,
-                json={
-                    "error": {
-                        "message": "retry in 1.0s",
-                        "details": [
-                            {
-                                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
-                                "violations": [
-                                    {"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}
-                                ],
-                            }
-                        ],
-                    }
-                },
-            )
-        blob = wav_bytes(_tone(0.4), SR)
-        return httpx.Response(
-            200,
-            json={
-                "candidates": [
-                    {
-                        "content": {
-                            "parts": [
-                                {
-                                    "inlineData": {
-                                        "mimeType": "audio/wav",
-                                        "data": base64.b64encode(blob).decode(),
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                ]
-            },
-        )
+        seen.append(req.url.path.split("/")[3].split(":")[0])
+        return httpx.Response(429, json=quota) if state["spent"] else _tts_ok(wav_bytes(tone, SR))
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    spec = ClipSpec(
-        id="c1",
-        beat_id="b",
-        speaker="narrator",
-        channel="narration",
-        voice="Charon",
-        style="weary",
-        text="hello there friend",
-    )
-    paths = synthesize(
-        [spec],
-        tmp_path,
-        models=("gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts"),
-        cache_dir=tmp_path / "cache",
-        qa=False,
-        client=client,
-        pool=KeyPool(["k1"]),
-    )
-    assert paths["c1"].exists() and seen[0] == "gemini-3.8-flash-tts"
-    report = json.loads((tmp_path / "tts-report.json").read_text())
-    assert (
-        report["c1"]["model"] == "gemini-2.5-flash-preview-tts"
-        and report["c1"]["cache_hit"] is False
-    )
-    # second run is a cache hit: no further requests
+    kw: dict[str, Any] = {"cache_dir": tmp_path / "cache", "qa": False, "client": client}
+    with pytest.raises(QuotaExhausted, match="Rerun with the same model"):
+        synthesize([_spec()], tmp_path, models=("m-a",), pool=KeyPool(["k1"]), **kw)
+    assert set(seen) == {"m-a"}  # never tried another model
+    state["spent"] = False  # quota comes back: same model resumes
+    paths = synthesize([_spec()], tmp_path, models=("m-a",), pool=KeyPool(["k1"]), **kw)
+    assert paths["c1"].exists()
+    assert json.loads((tmp_path / "tts-report.json").read_text())["c1"]["model"] == "m-a"
+
+
+def test_one_model_per_film_and_no_cross_model_cache_hit(tmp_path: Path) -> None:
+    seen: list[str] = []
+    tone = np.concatenate([_tone(1.2), np.zeros((SR // 2, 1), np.float32)])
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req.url.path.split("/")[3].split(":")[0])
+        return _tts_ok(wav_bytes(tone, SR))
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    kw: dict[str, Any] = {"cache_dir": tmp_path / "cache", "qa": False, "client": client}
+    with pytest.raises(TTSError, match="exactly one TTS model"):
+        synthesize([_spec()], tmp_path / "x", models=("m-a", "m-b"), pool=KeyPool(["k"]), **kw)
+    synthesize([_spec()], tmp_path / "a", models=("m-a",), pool=KeyPool(["k"]), **kw)
     seen.clear()
-    synthesize(
-        [spec],
-        tmp_path,
-        models=("gemini-2.5-flash-preview-tts",),
-        cache_dir=tmp_path / "cache",
-        qa=False,
-        client=client,
-        pool=KeyPool(["k1"]),
-    )
-    assert seen == []
-    assert (
-        tmp_path
-        / "cache"
-        / f"{cache_key('gemini-2.5-flash-preview-tts', 'Charon', 'weary', spec.text)}.wav"
-    ).exists()
+    synthesize([_spec()], tmp_path / "b", models=("m-b",), pool=KeyPool(["k"]), **kw)
+    assert seen == ["m-b"]  # a clip cached under m-a is not reused by a film on m-b
+    with pytest.raises(TTSError, match="one model per film"):  # clips dir is pinned to its model
+        synthesize([_spec()], tmp_path / "a", models=("m-b",), pool=KeyPool(["k"]), **kw)
+
+
+def test_flagged_clip_never_ships(tmp_path: Path) -> None:
+    from padrino.mafia2video.tts import assert_shippable
+
+    rp = tmp_path / "tts-report.json"
+    row = {"model": "m", "qa": "ok", "flags": []}
+    rp.write_text(json.dumps({"a": row, "b": {**row, "qa": "flagged", "flags": ["wer"]}}))
+    with pytest.raises(TTSError, match="blocked by QA"):
+        assert_shippable(tmp_path)
+    rp.write_text(json.dumps({"a": row, "b": {**row, "qa": "unverified"}}))
+    with pytest.raises(TTSError, match="blocked by QA"):
+        assert_shippable(tmp_path)
+    assert_shippable(tmp_path, allow_unverified=True)
+    rp.write_text(json.dumps({"a": row, "b": {**row, "model": "other"}}))
+    with pytest.raises(TTSError, match="mixed timbres"):
+        assert_shippable(tmp_path)
+    rp.write_text(json.dumps({"a": row}))
+    assert_shippable(tmp_path)
+
+
+def test_abruptly_cut_take_is_flagged_and_left_missing(tmp_path: Path) -> None:
+    abrupt = _tone(0.8)  # speech running to the last sample is a cut-off take
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: _tts_ok(wav_bytes(abrupt, SR))))
+    with pytest.raises(TTSError, match="clips not synthesized"):
+        synthesize(
+            [_spec()], tmp_path, models=("m",), cache_dir=tmp_path / "c", qa=False, retries=1,
+            client=client, pool=KeyPool(["k"], per_min=1000),
+        )  # fmt: skip
+    assert json.loads((tmp_path / "tts-report.json").read_text())["c1"]["qa"] == "missing"
 
 
 def test_gcp_provider(tmp_path: Path) -> None:
@@ -268,7 +276,12 @@ def test_gcp_provider(tmp_path: Path) -> None:
         body = json.loads(req.content)
         assert body["voice"]["name"] == "en-US-Chirp3-HD-Charon"
         return httpx.Response(
-            200, json={"audioContent": base64.b64encode(wav_bytes(_tone(0.5), SR)).decode()}
+            200,
+            json={
+                "audioContent": base64.b64encode(
+                    wav_bytes(np.concatenate([_tone(0.5), np.zeros((SR // 2, 1), np.float32)]), SR)
+                ).decode()
+            },
         )
 
     spec = ClipSpec(
@@ -290,7 +303,7 @@ def test_gcp_provider(tmp_path: Path) -> None:
         gcp_token=lambda: "tok",
         client=httpx.Client(transport=httpx.MockTransport(handler)),
     )
-    assert math.isclose(wav_duration(paths["g1"]), 0.5, abs_tol=0.02)
+    assert math.isclose(wav_duration(paths["g1"]), 0.5, abs_tol=0.15)
 
 
 def test_keys_never_leak(tmp_path: Path) -> None:
@@ -666,7 +679,7 @@ def test_all_leaky_clip_is_left_missing(tmp_path: Path) -> None:
         raise AssertionError("a clip that always leaks must not be shipped")
     assert len(calls) == 5  # 1 + LEAK_RETRIES
     row = json.loads((tmp_path / "tts-report.json").read_text())["l1"]
-    assert row["qa"] == "missing" and "leaked" in row["error"]
+    assert row["qa"] == "missing" and "flagged by QA" in row["error"]
     assert not (tmp_path / "l1.wav").exists()
 
 

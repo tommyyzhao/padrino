@@ -38,11 +38,22 @@ from padrino.llm.adapter import AdapterResult, LlmAdapter
 from padrino.llm.adapter import AgentBuild as RuntimeBuild
 from padrino.llm.mock import DeterministicMockAdapter
 from padrino.llm.prompts import canonical_prompts_by_role
+from padrino.runner.game_runner import GameConfig
 from padrino.showcase import PREFLIGHT_PROMPT, ShowcaseError, _showcase_prompts, run_showcase
 from tests.conftest import make_town_win_script
 
-SLUGS = ["gemini/gemini-3.8-flash", "cx/gpt-6-luna", "minimax/MiniMax-M3", "cc/claude-sonnet-5-5"]
-ROSTER = (SLUGS * 2)[:7]
+# Appended, never reordered: tests index SLUGS[0..2] by position.
+SLUGS = [
+    "gemini/gemini-3.8-flash",
+    "cx/gpt-6-luna",
+    "minimax/MiniMax-M3",
+    "cc/claude-sonnet-5-5",
+    "cc/claude-opus-5-5",
+    "gcli/grok-4.7",
+    "muse/muse-spark-1.3-contributor",
+]
+# Seven distinct models: duplicates are rejected before any run.
+ROSTER = SLUGS[:7]
 SEED = "showcase-test"
 
 
@@ -66,6 +77,18 @@ def test_wrong_slug_count_rejected(count: int, tmp_path: Path) -> None:
     )
     assert result.exit_code != 0
     assert "exactly 7" in result.output
+    assert not path.exists()
+
+
+def test_duplicate_model_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "unused.db"
+    roster = [*ROSTER[:-1], ROSTER[0]]
+    result = CliRunner().invoke(
+        app, ["showcase", *roster, "--db-url", f"sqlite+aiosqlite:///{path}"]
+    )
+    assert result.exit_code != 0
+    assert "Duplicate models" in result.output
+    assert ROSTER[0] in result.output
     assert not path.exists()
 
 
@@ -177,6 +200,9 @@ async def test_default_factory_routes_through_gateway(
             preflighted.append(kwargs["model"])
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=""))])
         systems.add(kwargs["messages"][0]["content"])
+        # Ruleset sampling params must reach the wire on every game call.
+        assert kwargs["temperature"] == mini7_v1.TEMPERATURE
+        assert kwargs["top_p"] == mini7_v1.TOP_P
         observation = Observation.model_validate_json(kwargs["messages"][1]["content"])
         result = await scripted.complete(observation)
         return SimpleNamespace(
@@ -190,8 +216,12 @@ async def test_default_factory_routes_through_gateway(
         )
 
     monkeypatch.setattr(litellm, "acompletion", completion)
+    # Bare P0N ids: the scripted mock keys on engine ids, which seat names would rename.
     result = await run_showcase(
-        ROSTER, db_url=f"sqlite+aiosqlite:///{tmp_path / 'routing.db'}", seed=SEED
+        ROSTER,
+        db_url=f"sqlite+aiosqlite:///{tmp_path / 'routing.db'}",
+        seed=SEED,
+        use_seat_names=False,
     )
     assert requested == {"openai/" + slug for slug in ROSTER}
     assert sorted(preflighted) == sorted("openai/" + slug for slug in set(ROSTER))
@@ -417,6 +447,63 @@ async def test_unresponsive_seat_fails_the_game_naming_only_the_seat_number(
             assert not game.is_broadcastable
     finally:
         await engine.dispose()
+
+
+async def test_unmappable_slug_fails_naming_the_model(tmp_path: Path) -> None:
+    roster = ["zz/unknown-model", *ROSTER[1:]]
+    with pytest.raises(ShowcaseError, match="zz/unknown-model"):
+        await run_showcase(
+            roster,
+            db_url=f"sqlite+aiosqlite:///{tmp_path / 'badkey.db'}",
+            seed=SEED,
+            adapter_factory=lambda _: _scripted_factory({}),
+        )
+
+
+async def test_seat_names_reach_game_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: list[GameConfig] = []
+
+    async def capture_run_game(config: GameConfig, *args: Any, **kwargs: Any) -> Any:
+        captured.append(config)
+        raise RuntimeError("stop after config capture")
+
+    monkeypatch.setattr("padrino.showcase.run_game", capture_run_game)
+    with pytest.raises(ShowcaseError):
+        await run_showcase(
+            ROSTER,
+            db_url=f"sqlite+aiosqlite:///{tmp_path / 'names.db'}",
+            seed=SEED,
+            adapter_factory=lambda _: _scripted_factory({}),
+        )
+    assert len(captured) == 1
+    names = captured[0].seat_names
+    assert names is not None
+    assert sorted(names) == [f"P{i:02d}" for i in range(1, 8)]
+    assert len(set(names.values())) == 7
+    assert all(name.strip() for name in names.values())
+
+
+async def test_no_seat_names_leaves_config_bare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: list[GameConfig] = []
+
+    async def capture_run_game(config: GameConfig, *args: Any, **kwargs: Any) -> Any:
+        captured.append(config)
+        raise RuntimeError("stop after config capture")
+
+    monkeypatch.setattr("padrino.showcase.run_game", capture_run_game)
+    with pytest.raises(ShowcaseError):
+        await run_showcase(
+            ROSTER,
+            db_url=f"sqlite+aiosqlite:///{tmp_path / 'bare.db'}",
+            seed=SEED,
+            adapter_factory=lambda _: _scripted_factory({}),
+            use_seat_names=False,
+        )
+    assert captured[0].seat_names is None
 
 
 async def test_default_preflight_retries_transient_errors(monkeypatch: pytest.MonkeyPatch) -> None:

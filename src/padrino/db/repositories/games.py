@@ -249,6 +249,7 @@ async def add_seat(
     role: str,
     faction: str,
     alive: bool = True,
+    params_sent: dict[str, Any] | None = None,
 ) -> GameSeat:
     seat = GameSeat(
         game_id=game_id,
@@ -258,6 +259,7 @@ async def add_seat(
         role=role,
         faction=faction,
         alive=alive,
+        params_sent=params_sent,
     )
     session.add(seat)
     await session.flush()

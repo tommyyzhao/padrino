@@ -22,6 +22,8 @@ from typing import Any
 from padrino.llm.secrets import resolve_secret
 from padrino.mafia2video.cast import build_cast, load_registry
 from padrino.mafia2video.director import DEFAULT_DIRECTOR_MODEL, direct, gateway_complete
+from padrino.mafia2video.names import reporting_names_for
+from padrino.mafia2video.preflight import preflight
 from padrino.mafia2video.schema import Script
 from padrino.mafia2video.source import GameRecord, load_game
 from padrino.mafia2video.timeline import layout, plan_clips
@@ -77,17 +79,25 @@ async def make_script(
     base_url: str,
     key_ref: str,
     notes: str,
+    polish: bool = True,
 ) -> Script:
     path = work / "script.json"
     if path.exists():
         _log(f"script: reusing {path} (delete it to re-direct)")
         return Script.model_validate_json(path.read_text("utf-8"))
+    cast = build_cast(record, reporting_names=reporting_names_for(record))
+    if not polish:
+        _log("director: off (deterministic plan, templated narration)")
+        script, transcript = await direct(record, cast, None)
+        path.write_text(script.model_dump_json(indent=1), "utf-8")
+        return script
     key = resolve_secret(key_ref)
     complete = gateway_complete(director_model, base_url=base_url, api_key=key)
     checker = (
         gateway_complete(checker_model, base_url=base_url, api_key=key) if checker_model else None
     )
-    cast = build_cast(record)
+    if checker is None:
+        _log("WARNING: fact-check is OFF; narration is unverified")
     _log(f"director: {director_model} (fact-check: {checker_model or 'off'})")
     script, transcript = await direct(
         record, cast, complete, checker=checker, notes=notes, log=_log
@@ -111,6 +121,8 @@ async def make_film(
     key_ref: str = "env:PADRINO_GATEWAY_API_KEY",
     tts_key_ref: str = "env:PADRINO_TTS_GEMINI_API_KEYS",
     tts_models: tuple[str, ...] | None = None,
+    polish: bool = True,
+    allow_unverified: bool = False,
     notes: str = "",
     music_dir: Path = DEFAULT_MUSIC_DIR,
     workers: int = 5,
@@ -149,6 +161,7 @@ async def make_film(
         base_url=base_url,
         key_ref=key_ref,
         notes=notes,
+        polish=polish,
     )
     step("script", t0)
     if stop_after == "script":
@@ -161,10 +174,10 @@ async def make_film(
         narrator_voice=reg["narrator"]["voice"],
         narrator_style=reg["narrator"]["style"],
     )
-    # One TTS model per film keeps every voice's timbre consistent from scene to scene.
-    clips = tts.synthesize(
-        specs, work / "clips", key_ref=tts_key_ref, models=tts_models or tts.MODELS
-    )
+    tts_model = (tts_models or (tts.DEFAULT_MODEL,))[0]  # exactly one model per film
+    preflight(script, record, tts_model=tts_model)  # free checks first: nothing paid yet
+    clips = tts.synthesize(specs, work / "clips", key_ref=tts_key_ref, models=(tts_model,))
+    tts.assert_shippable(work / "clips", allow_unverified=allow_unverified)
     timeline = layout(
         script,
         specs,
@@ -198,7 +211,7 @@ async def make_film(
         "title": script.title,
         "duration_s": timeline.duration,
         "director_model": director_model,
-        "tts_models": list(tts_models or tts.MODELS),
+        "tts_model": tts_model,
         "checker_model": checker_model,
         "git_head": _git_head(),
         "created_at": datetime.now(UTC).isoformat(),

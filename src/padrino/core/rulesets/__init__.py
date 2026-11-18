@@ -17,6 +17,7 @@ from padrino.core.enums import Faction, RatingContextKind, Role, RoleFamily
 
 BUILTIN_RULESET_IDS: tuple[str, ...] = (
     "mini7_v1",
+    "mini7_v2",
     "bench10_v1",
     "roleblock10_v1",
     "deception13_v1",
@@ -62,6 +63,10 @@ def get_ruleset(ruleset_id: str) -> Ruleset:
         from padrino.core.rulesets import mini7_v1
 
         return mini7_v1
+    elif ruleset_id == "mini7_v2":
+        from padrino.core.rulesets import mini7_v2
+
+        return mini7_v2
     elif ruleset_id == "bench10_v1":
         from padrino.core.rulesets import bench10_v1
 

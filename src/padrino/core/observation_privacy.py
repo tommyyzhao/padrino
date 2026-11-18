@@ -153,11 +153,26 @@ def assert_ranked_observation_safe(obs: Observation) -> None:
     own_game_id = obs.game_public_id
 
     for entry in obs.public_events:
-        _walk(entry.payload, own_game_id, f"public_events[seq={entry.sequence}].payload")
+        _walk(
+            _guarded_payload(entry.event_type, entry.payload),
+            own_game_id,
+            f"public_events[seq={entry.sequence}].payload",
+        )
     for entry in obs.private_events:
         _walk(entry.payload, own_game_id, f"private_events[seq={entry.sequence}].payload")
 
     _check_text(obs.your_private_memory, "your_private_memory")
+
+
+#: A flip-on-death ruleset (mini7_v2) marks its ``PlayerEliminated`` events with
+#: ``role_revealed``; only then are that event's role/faction public by design.
+_REVEAL_KEYS: Final[frozenset[str]] = frozenset({"role", "faction"})
+
+
+def _guarded_payload(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if event_type == "PlayerEliminated" and payload.get("role_revealed") is True:
+        return {k: v for k, v in payload.items() if k not in _REVEAL_KEYS}
+    return payload
 
 
 def _walk(value: Any, own_game_id: str, path: str) -> None:
@@ -210,7 +225,7 @@ def audit_observation_log_for_seat(
         own_game_id = obs.game_public_id
         for entry in obs.public_events:
             _collect_payload(
-                entry.payload,
+                _guarded_payload(entry.event_type, entry.payload),
                 own_game_id,
                 f"public_events[seq={entry.sequence}].payload",
                 seat_id,

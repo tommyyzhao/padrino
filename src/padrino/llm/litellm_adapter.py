@@ -79,6 +79,8 @@ _MAX_START_FRACTION: Final[float] = 0.25
 _RESERVED_PARAMS: Final[frozenset[str]] = frozenset(
     {"model", "messages", "timeout", "num_retries", "max_retries"}
 )
+# Sampling params a provider may reject. Only these names can appear in a reason token.
+_SAMPLING_PARAMS: Final[tuple[str, ...]] = ("temperature", "top_p", "max_tokens")
 _REASK_INSTRUCTION: Final[str] = (
     "Your previous reply was not usable. Reply with only the JSON object matching the schema."
 )
@@ -437,7 +439,7 @@ class LiteLlmAdapter:
             failure=LlmCallFailed(
                 error_kind=error_kind, error_message=error_message, attempts=attempts
             ),
-            failure_reason="TIMEOUT" if _is_timeout(exc) else "PROVIDER_ERROR",
+            failure_reason=_failure_reason(exc, sent=self._build.inference_params),
             openrouter_audit=self._openrouter_audit(None, requested_model_slug=model_id),
         )
 
@@ -552,6 +554,22 @@ def _is_truncated(text: str, finish_reason: str | None) -> bool:
 
 def _is_timeout(exc: BaseException) -> bool:
     return isinstance(exc, TimeoutError | LiteLlmTimeout)
+
+
+def _failure_reason(exc: BaseException, *, sent: dict[str, Any]) -> str:
+    """Return a fixed reason token; provider text never reaches it.
+
+    A sampling param we sent that the error text names is ``param_rejected:<param>``, where
+    ``<param>`` comes from the fixed ``_SAMPLING_PARAMS`` vocabulary.
+    """
+    if _is_timeout(exc):
+        return "TIMEOUT"
+    message = str(exc).lower()
+    rejected = any(phrase in message for phrase in ("unsupported", "not supported", "invalid"))
+    for name in _SAMPLING_PARAMS:
+        if name in sent and name in message and rejected:
+            return f"param_rejected:{name}"
+    return "PROVIDER_ERROR"
 
 
 def _extract_reasoning_tokens(response: Any) -> int | None:

@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 QUOTE_JOIN = " … "
 NARRATOR = "narrator"
 
-Channel = Literal["public", "mafia", "thought"]
+Channel = Literal["public", "mafia", "thought", "defense"]  # defense = a nominee speaking (v2)
 ClipChannel = Literal["narration", "public", "mafia", "thought"]
 Mood = Literal[
     "overture", "lineup", "day", "backroom", "night", "tension", "sting", "triumph", "doom", "outro"
@@ -45,6 +45,7 @@ class CastMember(_M):
     seat_index: int
     model_slug: str
     model_name: str
+    name: str = ""  # persistent reporting name; "" = none assigned, show model_name alone
     lab: str
     logo: str  # file name under mafia2video/assets/logos/
     color: str  # brand hex, e.g. "#D97757"
@@ -85,7 +86,7 @@ class TitleBeat(_Beat):
 
 class CastBeat(_Beat):
     kind: Literal["cast"] = "cast"
-    intros: tuple[str, ...] = ()  # optional narrator line per seat, cast order
+    intros: tuple[str, ...] = ()  # deprecated: policy forces () (intros leak roles, cost time)
 
 
 class PhaseBeat(_Beat):
@@ -94,6 +95,24 @@ class PhaseBeat(_Beat):
     label: str  # on-screen, e.g. "DAY TWO"
     day: int
     is_night: bool
+
+
+class ChatMessage(_M):
+    seat: str
+    text: str  # verbatim, whole message
+    seq: int | None = None
+
+
+class MafiaChatBeat(_Beat):
+    """The Mafia's private chat for one night, eavesdropped whole before that night's marks.
+
+    One clip per message, ids ``{beat.id}.q{i}``, in ``messages`` order. Night 0 included.
+    """
+
+    kind: Literal["mafia_chat"] = "mafia_chat"
+    phase: str  # "NIGHT_0_MAFIA_INTRO", "NIGHT_1_MAFIA_DISCUSSION", ...
+    day: int
+    messages: tuple[ChatMessage, ...]
 
 
 class LineBeat(_Beat):
@@ -121,6 +140,33 @@ class VoteBeat(_Beat):
     reason: str  # engine reason, e.g. "unique_plurality" / "tie"
 
 
+class NominationBeat(_Beat):  # v2: the day's nominations; the leader goes on trial
+    kind: Literal["nomination"] = "nomination"
+    phase: str
+    day: int
+    nominator: str | None  # first seat that nominated the accused; None = nobody reached the bar
+    nominee: str | None  # the accused; None = no trial today
+    nominations: tuple[Vote, ...] = ()  # every nomination in log order (voter -> target)
+    tally: dict[str, int] = {}
+    reason: str = ""
+
+
+class TrialVote(_M):
+    voter: str
+    verdict: Literal["guilty", "innocent"] | None  # None = abstain / did not vote
+
+
+class TrialBeat(_Beat):  # v2: the verdict ballot on a nominee
+    kind: Literal["trial"] = "trial"
+    phase: str
+    day: int
+    nominee: str
+    outcome: Literal["eliminated", "acquitted"]
+    eliminated: str | None
+    votes: tuple[TrialVote, ...]
+    tally: dict[str, int] = {}  # {"guilty": n, "innocent": m}
+
+
 class NightAction(_M):
     actor: str
     action: Literal["protect", "investigate", "kill"]
@@ -141,6 +187,7 @@ class NightBeat(_Beat):
     killed: str | None
     saved: str | None  # seat that was targeted and protected
     findings: tuple[Finding, ...] = ()
+    split: bool = False  # the Mafia named different targets, so nobody was chosen
 
 
 class RevealBeat(_Beat):
@@ -149,6 +196,9 @@ class RevealBeat(_Beat):
     cause: Literal["day_vote", "night_kill"]
     role: str
     faction: str
+    # True when the TABLE learns this role now (mini7_v2 flip on death), from
+    # PlayerEliminated.payload.role_revealed. False on mini7_v1: only the viewer knows it.
+    role_revealed: bool = False
 
 
 class NarrationBeat(_Beat):
@@ -166,7 +216,7 @@ class VerdictBeat(_Beat):
 
 class OutroBeat(_Beat):
     kind: Literal["outro"] = "outro"
-    facts: tuple[str, ...] = ()
+    facts: tuple[str, ...] = ()  # deprecated: policy forces () (stats belong in the blog post)
     credits: tuple[str, ...] = ()
 
 
@@ -174,6 +224,9 @@ Beat = Annotated[
     TitleBeat
     | CastBeat
     | PhaseBeat
+    | MafiaChatBeat
+    | NominationBeat
+    | TrialBeat
     | LineBeat
     | VoteBeat
     | NightBeat
@@ -227,9 +280,11 @@ class Mark(_M):
 
     t: float
     kind: Literal[
-        "title", "cast_in", "vote", "tally", "protect", "investigate", "kill", "save", "death",
+        "title", "cast_in", "vote", "abstain", "nominate", "trial_vote", "tally", "protect", "investigate", "kill", "save", "death",
         "finding", "stamp", "flip", "verdict",
     ]  # fmt: skip
+    # seat = the actor (voter, nominator, abstainer); target = who it is aimed at; value = extra
+    # ("tally": reason; "trial_vote": "guilty"/"innocent"; "finding": "MAFIA"/"TOWN").
     seat: str | None = None
     target: str | None = None
     value: str | None = None
@@ -249,6 +304,10 @@ class BoardState(_M):
     day: int
     is_night: bool
     phase_label: str
+    # Seats whose role the TABLE has learned (v2: flip on death). Always empty under rules where
+    # roles stay hidden (mini7_v1). The viewer knows every role from the start via
+    # CastMember.role/faction, so "revealed" is what the table knows, never what the viewer knows.
+    revealed: tuple[str, ...] = ()
 
 
 class TimedBeat(_M):

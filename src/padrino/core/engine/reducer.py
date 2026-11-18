@@ -27,6 +27,8 @@ from padrino.core.engine.events import (
     MafiaKillVoteSubmitted,
     NightFeedbackDelivered,
     NightResolved,
+    NominationResolved,
+    NominationSubmitted,
     OutputInvalid,
     OutputTruncated,
     PhaseResolved,
@@ -40,6 +42,8 @@ from padrino.core.engine.events import (
     SeatTakenOver,
     SerialKillSubmitted,
     TrackSubmitted,
+    TrialResolved,
+    TrialVoteSubmitted,
     VoteSubmitted,
     WatchSubmitted,
 )
@@ -62,6 +66,8 @@ _RECORDED_ONLY: tuple[type[Event], ...] = (
     PublicMessageSubmitted,
     PrivateMessageSubmitted,
     VoteSubmitted,
+    NominationSubmitted,
+    TrialVoteSubmitted,
     MafiaKillVoteSubmitted,
     InvestigateSubmitted,
     RoleblockSubmitted,
@@ -163,6 +169,7 @@ def apply_event(state: GameState, event: Event) -> GameState:
             }
         )
     if isinstance(event, RolesAssigned):
+        names = event.payload.seat_names or {}
         seats = tuple(
             Seat(
                 public_player_id=a.public_player_id,
@@ -171,6 +178,7 @@ def apply_event(state: GameState, event: Event) -> GameState:
                 faction=a.faction,
                 alive=True,
                 seat_kind=a.seat_kind,
+                display_name=names.get(a.public_player_id),
             )
             for a in event.payload.assignments
         )
@@ -191,6 +199,10 @@ def apply_event(state: GameState, event: Event) -> GameState:
         if _jester_day_vote_triggered(event):
             return _add_win_condition_trigger(state, JESTER_DAY_VOTED_OUT_TRIGGER)
         return state
+    if isinstance(event, NominationResolved):
+        return state.model_copy(update={"accused": event.payload.accused})
+    if isinstance(event, TrialResolved):
+        return state.model_copy(update={"accused": None})
     if isinstance(event, DetectiveResultDelivered):
         queued = QueuedInspection(target=event.payload.target, finding=event.payload.finding)
         return _update_seat(state, event.actor_player_id, {"queued_inspection_result": queued})

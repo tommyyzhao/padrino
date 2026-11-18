@@ -170,7 +170,8 @@ class AdapterResult(BaseModel):
     failure: LlmCallFailed | None = None
     # Set only for provider-side failures (never parse failures): the runner turns
     # it into a failure event and counts it toward the per-seat circuit breaker.
-    failure_reason: Literal["TIMEOUT", "PROVIDER_ERROR"] | None = None
+    # ``param_rejected:<param>`` only for a fixed sampling-param name (never provider text).
+    failure_reason: Literal["TIMEOUT", "PROVIDER_ERROR"] | str | None = None
     # Every provider attempt that preceded this result (transient retries, hops,
     # re-asks); this result is the final one. Empty for single-shot adapters.
     attempts: tuple[AdapterResult, ...] = ()

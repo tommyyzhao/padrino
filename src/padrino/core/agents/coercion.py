@@ -29,12 +29,12 @@ from padrino.core.enums import ActionType, PhaseKind
 def coerce_to_safe_action(phase: Phase, error_reason: str) -> Action:
     """Return the engine-legal fallback action for ``phase``.
 
-    ``DAY_VOTE`` collapses to ``ABSTAIN``; every other phase collapses to
-    ``NOOP``. ``error_reason`` is ignored — included for symmetry with
+    ``DAY_VOTE`` and ``DAY_TRIAL_VOTE`` collapse to ``ABSTAIN``; every other phase
+    collapses to ``NOOP``. ``error_reason`` is ignored — included for symmetry with
     :func:`coerce_response_failure` and to keep call sites readable.
     """
 
-    if phase.kind is PhaseKind.DAY_VOTE:
+    if phase.kind in (PhaseKind.DAY_VOTE, PhaseKind.DAY_TRIAL_VOTE):
         return Action(type=ActionType.ABSTAIN, target=None)
     return Action(type=ActionType.NOOP, target=None)
 

@@ -34,6 +34,7 @@ SFX_GAIN = {
     "save": 0.28, "death": 0.38, "finding": 0.17, "stamp": 0.27, "flip": 0.20,
     "verdict": 0.36, "title": 0.30, "cast_in": 0.22,
 }  # fmt: skip
+SFX_ALIAS = {"nominate": "vote", "trial_vote": "vote"}
 BED_GAIN = {"rain": 0.08, "room": 0.05, "crackle": 0.03}
 MUSIC_RMS = 0.085
 VOICE_RMS = 0.15  # speaking-frame RMS every voice channel is matched to (= the old narration level)
@@ -234,14 +235,15 @@ def render_sfx(tl: Timeline, n: int) -> Samples:
     cache: dict[str, Samples] = {}
     for b in tl.beats:
         for m in b.marks:
-            if m.kind not in SFX_GAIN:
+            kind = SFX_ALIAS.get(m.kind, m.kind)  # nominations and trial ballots sound like ballots
+            if kind not in SFX_GAIN:
                 continue
-            if m.kind not in cache:
-                cache[m.kind] = sfx.render(m.kind)
+            if kind not in cache:
+                cache[kind] = sfx.render(kind)
             i = int(m.t * SR)
             if i >= n:
                 continue
-            part = cache[m.kind][: n - i] * SFX_GAIN[m.kind]
+            part = cache[kind][: n - i] * SFX_GAIN[kind]
             out[i : i + len(part)] += part
     return out
 

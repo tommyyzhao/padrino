@@ -25,6 +25,7 @@ from padrino.db.models import (
     PromotionalCreditReservation,
 )
 from padrino.db.repositories import promotional_credit_ledger
+from tests.db._heads import EXPECTED_HEAD
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
@@ -111,7 +112,7 @@ def test_0072_follows_0071_and_round_trips_credit_tables(sqlite_db: Path) -> Non
     config = _alembic_config()
     script = ScriptDirectory.from_config(config)
 
-    assert script.get_heads() == ["0075"]
+    assert script.get_heads() == [EXPECTED_HEAD]
     assert script.get_revision("0072").down_revision == "0071"
 
     command.upgrade(config, "0071")

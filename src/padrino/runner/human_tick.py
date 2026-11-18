@@ -47,7 +47,15 @@ Sleep = Callable[[float], Awaitable[None]]
 
 # Public messages are only released during the day talk phases — mirrors the
 # gating in :func:`padrino.runner.game_runner._submission_events_for`.
-_PUBLIC_MESSAGE_PHASES = frozenset({PhaseKind.DAY_DISCUSSION, PhaseKind.DAY_VOTE})
+_PUBLIC_MESSAGE_PHASES = frozenset(
+    {
+        PhaseKind.DAY_DISCUSSION,
+        PhaseKind.DAY_VOTE,
+        PhaseKind.DAY_NOMINATION,
+        PhaseKind.DAY_DEFENSE,
+        PhaseKind.DAY_TRIAL_VOTE,
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)

@@ -15,6 +15,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import DateTime, Table
 
 from padrino.db.models import HumanRating
+from tests.db._heads import EXPECTED_HEAD
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
@@ -48,7 +49,7 @@ def test_0057_is_linear_head_after_0056() -> None:
     cfg = _alembic_config()
     script = ScriptDirectory.from_config(cfg)
 
-    assert script.get_heads() == ["0075"]
+    assert script.get_heads() == [EXPECTED_HEAD]
     assert script.get_revision("0068").down_revision == "0067"
     assert script.get_revision("0067").down_revision == "0066"
     assert script.get_revision("0066").down_revision == "0065"

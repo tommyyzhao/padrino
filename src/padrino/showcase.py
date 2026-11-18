@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import re
+import subprocess
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -16,9 +18,10 @@ import litellm
 from sqlalchemy import event, func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from padrino.bootstrap import _run_migrations
+from padrino.core.engine.role_assignment import Ruleset, assign_roles
 from padrino.core.enums import IdentityMode, Role
 from padrino.core.rulesets import get_ruleset
 from padrino.db.base import create_engine, create_session_factory
@@ -38,13 +41,15 @@ from padrino.llm.prompts import (
 from padrino.llm.retry import DEFAULT_RETRY_ON
 from padrino.llm.secrets import SecretResolutionError, resolve_secret
 from padrino.public.broadcast_index import mark_hidden, mark_live, mark_recent
+from padrino.reporting.names import canonical_model_key
+from padrino.reporting.registry import assign_reporting_name
 from padrino.runner.game_runner import GameConfig, GamePersistence, run_game
 from padrino.settings import Settings
 
 DEFAULT_DB_URL = "sqlite+aiosqlite:///./padrino-showcase.db"
 DEFAULT_BASE_URL = "http://127.0.0.1:4000/v1"
 DEFAULT_KEY_REF = "env:PADRINO_GATEWAY_API_KEY"
-ADAPTER_VERSION = "showcase-v3"
+ADAPTER_VERSION = "showcase-v4"
 DEFAULT_LANGUAGE = "English"
 # Reasoning models spend output tokens thinking; 4096 left MiniMax-M3 with no answer.
 DEFAULT_MAX_TOKENS = 16384
@@ -81,6 +86,10 @@ def _validate(models: Sequence[str], db_url: str, base_url: str, key_ref: str) -
         raise ShowcaseError(
             "Models must be provider/model slugs, without whitespace or credentials"
         )
+    # The same model in two seats would confound model-level results.
+    if len(set(models)) != len(models):
+        duplicates = sorted({slug for slug in models if models.count(slug) > 1})
+        raise ShowcaseError(f"Duplicate models not allowed in one game: {', '.join(duplicates)}")
     # ponytail: moderation is skipped for local SQLite only; before any public
     # deployment run public.moderation.is_broadcastable before publication.
     try:
@@ -269,18 +278,129 @@ async def _seed_builds(
             )
         ).scalar_one_or_none()
         if build is None:
+            # Sampling params must reach the wire; the adapter forwards inference_params as-is.
+            params: dict[str, float | int] = {"max_tokens": model.default_max_output_tokens}
+            if model.default_temperature is not None:
+                params["temperature"] = model.default_temperature
+            if model.default_top_p is not None:
+                params["top_p"] = model.default_top_p
             build = AgentBuild(
                 display_name=slug,
                 model_config_id=model.id,
                 prompt_version_id=prompt.id,
                 adapter_version=adapter_version,
-                inference_params={"max_tokens": model.default_max_output_tokens},
+                inference_params=params,
                 active=True,
             )
             session.add(build)
             await session.flush()
         builds[slug] = build.id
     return {f"P{index + 1:02d}": builds[slug] for index, slug in enumerate(models)}
+
+
+def balanced_seating(
+    models: Sequence[str], seeds: Sequence[str], ruleset: Ruleset
+) -> list[dict[str, str]]:
+    """Per game, map seat id to model slug so each model's role counts stay even.
+
+    Roles come from ``assign_roles`` per seed. Games are planned in order; each takes the
+    model-to-seat permutation with the lowest total (model, role) count so far; ties go to
+    the first permutation in ``itertools`` order. Deterministic for the same inputs.
+    """
+    # ponytail: greedy over games, brute force over 7! permutations per game. Fine for
+    # batches of tens of games; a Hungarian assignment is the upgrade if batches grow.
+    counts: dict[tuple[str, Role], int] = {}
+    plans: list[dict[str, str]] = []
+    for seed in seeds:
+        seats = assign_roles(seed, ruleset)
+        best = min(
+            itertools.permutations(models),
+            key=lambda perm: sum(
+                counts.get((slug, seat.role), 0) for slug, seat in zip(perm, seats, strict=True)
+            ),
+        )
+        for slug, seat in zip(best, seats, strict=True):
+            counts[(slug, seat.role)] = counts.get((slug, seat.role), 0) + 1
+        plans.append({seat.public_player_id: slug for slug, seat in zip(best, seats, strict=True)})
+    return plans
+
+
+def build_batch_plan(
+    models: Sequence[str], *, games: int, ruleset_id: str, seed_prefix: str
+) -> dict[str, Any]:
+    """Pure batch plan: per game, its seed and ordered seat slugs (P01..P07).
+
+    Seeds are ``<seed_prefix>-g<NN>``. Raises ValueError for a duplicate model, a wrong
+    slug count for the ruleset, or an unknown ruleset id.
+    """
+    ruleset = get_ruleset(ruleset_id)
+    if len(models) != ruleset.PLAYER_COUNT:
+        raise ValueError(f"{ruleset_id} requires exactly {ruleset.PLAYER_COUNT} model slugs")
+    duplicates = sorted({slug for slug in models if models.count(slug) > 1})
+    if duplicates:
+        raise ValueError(f"Duplicate models not allowed in one game: {', '.join(duplicates)}")
+    seeds = [f"{seed_prefix}-g{index + 1:02d}" for index in range(games)]
+    plans = balanced_seating(models, seeds, ruleset)
+    return {
+        "ruleset_id": ruleset_id,
+        "seed_prefix": seed_prefix,
+        "models": list(models),
+        "games": [
+            {
+                "index": index,
+                "seed": seed,
+                "seats": [plan[f"P{seat + 1:02d}"] for seat in range(ruleset.PLAYER_COUNT)],
+            }
+            for index, (seed, plan) in enumerate(zip(seeds, plans, strict=True))
+        ],
+    }
+
+
+def run_metadata(base_url: str) -> dict[str, Any]:
+    """Run-level metadata for the ledger: git state, gateway host, non-secret headers.
+
+    Git state comes from ``git`` in the working directory; outside a checkout both fields
+    are ``None``. The gateway host omits scheme, credentials, path, and query.
+    """
+    try:
+        sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        dirty = bool(
+            subprocess.run(
+                ["git", "status", "--porcelain"], capture_output=True, text=True, check=True
+            ).stdout.strip()
+        )
+    except (OSError, subprocess.CalledProcessError):
+        sha, dirty = None, None
+    return {
+        "git_sha": sha,
+        "git_dirty": dirty,
+        "gateway_base_host": urlsplit(base_url).hostname,
+        "gateway_headers": dict(GATEWAY_HEADERS),
+    }
+
+
+def load_batch_game(plan_path: Path, game_index: int) -> tuple[list[str], str]:
+    """Return ``(seat slugs, seed)`` for one game in a ``build_batch_plan`` JSON file."""
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        game = plan["games"][game_index]
+        seats, seed = list(game["seats"]), str(game["seed"])
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        raise ShowcaseError(f"--plan has no usable game at index {game_index}") from None
+    if plan.get("ruleset_id") != "mini7_v1":
+        raise ShowcaseError("showcase runs mini7_v1 only; plan ruleset is not mini7_v1")
+    return seats, seed
+
+
+async def _seat_names(engine: AsyncEngine, models: Sequence[str]) -> dict[str, str]:
+    """Map each seat id to its registry reporting name, one per model slug."""
+    names: dict[str, str] = {}
+    for index, slug in enumerate(models):
+        key = canonical_model_key("gateway", slug)
+        names[f"P{index + 1:02d}"] = await assign_reporting_name(engine, key)
+    return names
 
 
 async def run_showcase(
@@ -293,12 +413,15 @@ async def run_showcase(
     adapter_factory: AdapterFactory | None = None,
     language: str | None = DEFAULT_LANGUAGE,
     preflight: Preflight | None = None,
+    use_seat_names: bool = True,
 ) -> ShowcaseSummary:
     """Preflight models, seed idempotently, publish before inference, persist one game.
 
     ``language`` adds a showcase-only chat-language rule to the system prompts (None
     disables it); canonical prompt rows/hashes are untouched. ``preflight`` defaults to a
     real bounded call per slug unless ``adapter_factory`` is injected (tests).
+    ``use_seat_names`` shows each seat its registry reporting name; False keeps bare
+    ``P0N`` ids (v1 replication runs).
     """
     _validate(models, db_url, base_url, key_ref)
     if language is not None and not re.fullmatch(r"[A-Za-z][A-Za-z -]{0,31}", language):
@@ -327,6 +450,11 @@ async def run_showcase(
     session_factory = create_session_factory(engine)
     game_id: uuid.UUID | None = None
     try:
+        seat_names = await _seat_names(engine, models) if use_seat_names else None
+    except ValueError as exc:
+        await engine.dispose()
+        raise ShowcaseError(str(exc)) from None
+    try:
         async with session_factory() as session, session.begin():
             builds = await _seed_builds(
                 session,
@@ -340,6 +468,8 @@ async def run_showcase(
             )
             game_id = game.id
             game.identity_mode = IdentityMode.ANONYMOUS.value
+            for field, value in run_metadata(base_url).items():
+                setattr(game, field, value)
             game.started_at = datetime.now(UTC)
             game.is_broadcastable = True
             await mark_live(session, game_id)
@@ -347,6 +477,8 @@ async def run_showcase(
                 seat: await project_agent_build(session, build_id)
                 for seat, build_id in builds.items()
             }
+            # The adapter sends each build's inference_params as-is, so they are what was sent.
+            params_sent = {seat: dict(assignments[seat].inference_params) for seat in builds}
         watch_url = f"http://localhost:5173/watch/{game_id}"
         print(f"{watch_url}?tail=1&narrated=1", flush=True)
         adapter = (
@@ -367,6 +499,7 @@ async def run_showcase(
                 game_seed=game_seed,
                 ruleset_id="mini7_v1",
                 timeout_s=float(settings.padrino_llm_timeout_seconds),
+                seat_names=seat_names,
             ),
             adapter,
             ranked=False,
@@ -374,6 +507,7 @@ async def run_showcase(
                 session_factory=session_factory,
                 game_id=game_id,
                 agent_builds=builds,
+                params_sent=params_sent,
                 league_id=None,
                 ranked=False,
                 settings=settings,

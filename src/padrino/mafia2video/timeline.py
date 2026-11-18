@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 
+from padrino.mafia2video.rules import reveals_roles
 from padrino.mafia2video.schema import (
     NARRATOR,
     Beat,
@@ -19,10 +20,12 @@ from padrino.mafia2video.schema import (
     ClipSpec,
     DeadSeat,
     LineBeat,
+    MafiaChatBeat,
     Mark,
     Mood,
     NarrationBeat,
     NightBeat,
+    NominationBeat,
     OutroBeat,
     PhaseBeat,
     RevealBeat,
@@ -30,6 +33,7 @@ from padrino.mafia2video.schema import (
     TimedBeat,
     Timeline,
     TitleBeat,
+    TrialBeat,
     VerdictBeat,
     VoteBeat,
 )
@@ -39,11 +43,13 @@ WIDTH, HEIGHT = 1920, 1080
 GAP = 0.35  # between consecutive clips
 LEAD_GAP = 0.55  # narration lead-in -> player quote
 TAIL = 0.7  # hold after the last clip of a beat
+LINE_TAIL = 0.45  # hold after a debate line: the debate is the film, keep it moving
 
 CHANNEL_STYLE = {
     "public": "",
     "mafia": "hushed, conspiratorial, low voice in a back room",
     "thought": "quiet inner monologue, close and private",
+    "defense": "tense, on the spot, defending themselves before the table",
 }
 _NUM = ("ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN")
 _PHASE_RE = re.compile(r"^(DAY|NIGHT)_(\d+)_?(.*)$")
@@ -54,14 +60,54 @@ _SHORTHAND = (  # game-log shorthand -> how a person would say it (screen text s
 )
 
 
-def speakable(text: str) -> str:
+_SEAT = re.compile(r"\bP0?(\d)\b|\bP(\d{2})\b")
+_SEAT_WORD = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+
+
+def spoken_names(cast: Sequence[CastMember]) -> dict[str, str]:
+    """seat -> how the voices say it: the reporting name, else the model name, else "player N"."""
+    base = {c.seat: (c.name or c.model_name) for c in cast}
+    counts: dict[str, int] = {}
+    for n in base.values():
+        counts[n] = counts.get(n, 0) + 1
+    return {
+        c.seat: base[c.seat] if counts[base[c.seat]] == 1 else f"player {c.seat_index + 1}"
+        for c in cast
+    }
+
+
+def speakable(text: str, names: Mapping[str, str] | None = None) -> str:
+    """Spoken form of log text. On-screen text stays verbatim; only the voice changes.
+
+    Log shorthand (``R3``, ``N2``, ``D1``) is expanded. When ``names`` is given, seat ids
+    (``P04``) become the seat's reporting name so the audience hears the name on the card.
+    """
     for pattern, spoken in _SHORTHAND:
         text = pattern.sub(spoken, text)
+    if names:
+
+        def seat(m: re.Match[str]) -> str:
+            sid = f"P{int(m.group(1) or m.group(2)):02d}"
+            return names.get(sid, m.group(0))
+
+        text = _SEAT.sub(seat, text)
     return text
+
+
+WPS = {"narration": 1.85, "public": 2.42, "mafia": 1.69, "thought": 2.13}  # measured on r4 clips
+
+
+def estimate_durations(specs: Sequence[ClipSpec]) -> dict[str, float]:
+    """Seconds per clip from word counts, for planning a film before any voice is paid for."""
+    return {
+        s.id: round(max(1.0, len(speakable(s.text).split()) / WPS[s.channel] + 0.35), 3)
+        for s in specs
+    }
 
 
 def plan_clips(script: Script, *, narrator_voice: str, narrator_style: str) -> list[ClipSpec]:
     cast = {c.seat: c for c in script.cast}
+    names = spoken_names(script.cast)
     specs: list[ClipSpec] = []
 
     def narr(beat_id: str, i: int, text: str) -> ClipSpec:
@@ -91,12 +137,27 @@ def plan_clips(script: Script, *, narrator_voice: str, narrator_style: str) -> l
                     id=f"{b.id}.q",
                     beat_id=b.id,
                     speaker=b.seat,
-                    channel=b.channel,
-                    text=speakable(b.text),
+                    channel="public" if b.channel == "defense" else b.channel,
+                    text=speakable(b.text, names),
                     voice=c.voice,
                     style=style,
                 )
             )
+        if isinstance(b, MafiaChatBeat):
+            for i, m in enumerate(b.messages):
+                c = cast[m.seat]
+                style = ", ".join(x for x in (c.voice_style, CHANNEL_STYLE["mafia"]) if x)
+                specs.append(
+                    ClipSpec(
+                        id=f"{b.id}.q{i}",
+                        beat_id=b.id,
+                        speaker=m.seat,
+                        channel="mafia",
+                        text=speakable(m.text, names),
+                        voice=c.voice,
+                        style=style,
+                    )
+                )
     return specs
 
 
@@ -111,7 +172,10 @@ def _rank(phase: str) -> int:
         return 0
     day, rest = int(m.group(2)), m.group(3)
     if m.group(1) == "DAY":
-        return day * 10 + (2 if rest.startswith("VOTE") else 1)
+        for prefix, rank in (("VOTE", 2), ("NOMINATION", 2), ("DEFENSE", 3), ("TRIAL", 4)):
+            if rest.startswith(prefix):
+                return day * 10 + rank
+        return day * 10 + 1
     return day * 10 + (6 if rest.startswith("ACTIONS") else 5)
 
 
@@ -124,7 +188,7 @@ def _label(phase: str) -> tuple[str, int, bool]:
     return f"{m.group(1)} {word}", day, m.group(1) == "NIGHT"
 
 
-def _state_at(cast: Sequence[CastMember], phase: str) -> BoardState:
+def _state_at(cast: Sequence[CastMember], phase: str, reveals: bool = False) -> BoardState:
     label, day, night = _label(phase)
     dead = {
         c.seat: DeadSeat(role=c.role, faction=c.faction, cause=c.fate.cause)
@@ -137,7 +201,16 @@ def _state_at(cast: Sequence[CastMember], phase: str) -> BoardState:
         day=day,
         is_night=night,
         phase_label=label,
+        revealed=tuple(c.seat for c in cast if c.seat in dead) if reveals else (),
     )
+
+
+def _move(state: BoardState, phase: str) -> BoardState:
+    """Same people, new clock: day, night flag and label follow the beat's phase."""
+    label, day, night = _label(phase)
+    if not label:
+        return state
+    return state.model_copy(update={"day": day, "is_night": night, "phase_label": label})
 
 
 def _mood(b: Beat, context: Mood, winner: str | None) -> Mood:
@@ -151,7 +224,9 @@ def _mood(b: Beat, context: Mood, winner: str | None) -> Mood:
         return "night" if b.is_night else "day"
     if isinstance(b, LineBeat):
         return "backroom" if b.channel == "mafia" else context
-    if isinstance(b, VoteBeat):
+    if isinstance(b, MafiaChatBeat):
+        return "backroom"
+    if isinstance(b, VoteBeat | NominationBeat | TrialBeat):
         return "tension"
     if isinstance(b, NightBeat):
         return "night"
@@ -186,7 +261,8 @@ def layout(
     for s in specs:
         by_beat.setdefault(s.beat_id, []).append(s)
     cast = script.cast
-    initial = _state_at(cast, "SETUP")
+    reveals = reveals_roles(script.game.ruleset_id)
+    initial = _state_at(cast, "SETUP", reveals)
 
     clips: list[Clip] = []
     timed: list[TimedBeat] = []
@@ -250,12 +326,12 @@ def layout(
             end = run(narration, t0 + 1.6)
             t1 = max(t0 + 3.4, end + TAIL)
         elif isinstance(b, LineBeat):
-            beat_state = state if seen_title else _state_at(cast, b.phase)
+            beat_state = _move(state, b.phase) if seen_title else _state_at(cast, b.phase, reveals)
             end = run(narration, t0 + 0.4)
             quote = [s for s in own if s.id.endswith(".q")]
-            start = (end + LEAD_GAP) if narration else t0 + 0.6
+            start = (end + LEAD_GAP) if narration else t0 + 0.4
             end = run(quote, start)
-            t1 = end + TAIL + 0.2
+            t1 = end + LINE_TAIL
             timed.append(
                 TimedBeat(
                     beat=b,
@@ -267,15 +343,41 @@ def layout(
             )
             t = t1
             continue
+        elif isinstance(b, MafiaChatBeat):
+            state = _move(state, b.phase)
+            end = run(own, t0 + 1.0, gap=0.7)
+            t1 = end + TAIL + 0.6
+        elif isinstance(b, NominationBeat):
+            state = _move(state, b.phase)
+            k = t0 + 0.7
+            for nv in b.nominations:
+                if nv.target is not None:
+                    marks.append(Mark(t=k, kind="nominate", seat=nv.voter, target=nv.target))
+                    k += 0.5
+            t1 = max(t0 + 3.2, k + 1.6)
+        elif isinstance(b, TrialBeat):
+            state = _move(state, b.phase)
+            k = t0 + 1.2
+            for tv in b.votes:
+                marks.append(Mark(t=k, kind="trial_vote", seat=tv.voter, value=tv.verdict))
+                k += 0.8
+            marks.append(Mark(t=k + 0.4, kind="tally", target=b.eliminated, value=b.outcome))
+            end = run(narration, k + 0.6)
+            t1 = max(k + 2.4, end + TAIL)
         elif isinstance(b, VoteBeat):
+            state = _move(state, b.phase)
             k = t0 + 0.7
             for v in b.votes:
-                marks.append(Mark(t=k, kind="vote", seat=v.voter, target=v.target))
+                if v.target is None:
+                    marks.append(Mark(t=k, kind="abstain", seat=v.voter))
+                else:
+                    marks.append(Mark(t=k, kind="vote", seat=v.voter, target=v.target))
                 k += 0.45
             marks.append(Mark(t=k + 0.3, kind="tally", target=b.eliminated, value=b.reason))
             end = run(narration, k + 0.5)
             t1 = max(k + 1.9, end + TAIL)
         elif isinstance(b, NightBeat):
+            state = _move(state, b.phase)
             k = t0 + 1.2
             order = {"protect": 0, "investigate": 1, "kill": 2}
             for a in sorted(b.actions, key=lambda a: order[a.action]):
@@ -312,12 +414,11 @@ def layout(
                 for i, c in enumerate(cast)
             ]
             end = run(narration, t0 + 4.2)
-            t1 = max(t0 + 9.0, end + 1.5)
+            t1 = max(t0 + 7.0, end + 1.5)
         else:
             assert isinstance(b, OutroBeat)
-            end = run(narration, t0 + 1.2)
-            facts_end = t0 + 1.2 + 3.0 * len(b.facts)
-            credits_start = max(end + 0.6, facts_end)
+            end = run(narration, t0 + 1.2)  # credits only: stats belong in the blog post
+            credits_start = max(end + 0.6, t0 + 1.2)
             marks.append(Mark(t=credits_start, kind="title", value="credits"))
             t1 = credits_start + 3.0 + 0.55 * len(b.credits)
 
@@ -338,7 +439,11 @@ def layout(
             dead = dict(state.dead)
             dead[b.seat] = DeadSeat(role=b.role, faction=b.faction, cause=b.cause)
             state = state.model_copy(
-                update={"alive": tuple(s for s in state.alive if s != b.seat), "dead": dead}
+                update={
+                    "alive": tuple(s for s in state.alive if s != b.seat),
+                    "dead": dead,
+                    "revealed": tuple(dead) if reveals else (),
+                }
             )
         t = t1
 

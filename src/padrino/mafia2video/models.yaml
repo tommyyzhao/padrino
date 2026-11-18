@@ -35,6 +35,11 @@ models:
   - {match: deepseek, lab: deepseek, voice: Iapetus, style: "clear, methodical"}
   - {match: qwen, lab: qwen, voice: Achird, style: "friendly, earnest"}
 
+# Persistent reporting names (model base name -> name). Normally empty: the identity ledger
+# (padrino/reporting_names.yaml, padrino.reporting) is the source. Use this only to pin a name
+# for a model the ledger does not know yet. A model with neither is shown by its model name.
+reporting_names: {}
+
 # Display names that the slug prettifier would get wrong.
 names:
   gpt-6-luna: GPT-6 Luna

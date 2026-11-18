@@ -10,7 +10,7 @@
   S.seatPos = (i, n = 7) => {
     const a = -Math.PI / 2 + (i * 2 * Math.PI) / n + Math.PI / n;
     const sn = Math.sin(a);
-    return { x: TCX + Math.cos(a) * 690, y: 548 + sn * 292, s: 0.98 + 0.2 * (sn + 1) / 2, a, top: 98 * (0.98 + 0.2 * (sn + 1) / 2) };
+    return { x: TCX + Math.cos(a) * 690, y: 548 + sn * 292, s: 0.98 + 0.2 * (sn + 1) / 2, a, top: 112 * (0.98 + 0.2 * (sn + 1) / 2) };
   };
 
   const radial = (ctx, x, y, r0, r1, stops) => {
@@ -218,8 +218,10 @@
     ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
     ctx.restore();
     S.FX.blinds(ctx, t, 0.7, -0.5);
-    S.FX.smoke(ctx, t, 0.5, '#a05058', 3);
-    S.FX.smoke(ctx, t * 1.3, 0.3, '#ffffff', 8);
+    // the backroom is ~20% of a full-length film, so its atmosphere is the one place worth optimising:
+    // one blit instead of four (red tint comes from the multiply fill below)
+    S.FX.smokeLite(ctx, t, 0.45, 3);
+    ctx.save(); ctx.globalCompositeOperation = 'multiply'; ctx.globalAlpha = 0.55; ctx.fillStyle = '#a05058'; ctx.fillRect(0, 0, W, H); ctx.restore();
   };
 
   // reel-to-reel recorder (bottom right of the backroom): spinning reels + tape
@@ -276,6 +278,37 @@
     path(6); ctx.stroke();
     ctx.strokeStyle = color; ctx.lineWidth = 3.4; path(0); ctx.stroke();
     ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1; path(-1); ctx.stroke();
+    ctx.restore();
+    return pt(k);
+  };
+  // Directed ballot: tapered twine voter -> target, arrowhead at the target, a pulse running along it.
+  // k: draw-in 0..1; o: { sag, wob, tl (seconds since landed), phase, alpha, hot, color }
+  Wd.vote = (ctx, a, b, k, o = {}) => {
+    if (k <= 0) return null;
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 + (o.sag ?? 40) + Math.sin(o.wob || 0) * 3;
+    const pt = (u) => ({ x: (1 - u) * (1 - u) * a.x + 2 * (1 - u) * u * mx + u * u * b.x, y: (1 - u) * (1 - u) * a.y + 2 * (1 - u) * u * my + u * u * b.y });
+    const al = o.alpha ?? 1, hot = !!o.hot, col = o.color || S.C.TWINE;
+    const W0 = hot ? 2.2 : 1.6, W1 = hot ? 6.4 : 4.6, N = 28, n = Math.max(2, Math.ceil(N * k));
+    ctx.save(); ctx.lineCap = 'round'; ctx.globalAlpha = al;
+    // shadow pass then twine pass, width growing toward the target (the taper is the arrow of time)
+    for (const pass of [0, 1]) {
+      for (let i = 0; i < n; i++) {
+        const u0 = (i / N), u1 = Math.min(k, (i + 1) / N), p0 = pt(u0), p1 = pt(u1), wd = W0 + (W1 - W0) * u1;
+        ctx.beginPath(); ctx.moveTo(p0.x, p0.y + (pass ? 0 : 6)); ctx.lineTo(p1.x, p1.y + (pass ? 0 : 6));
+        if (pass) { ctx.strokeStyle = col; ctx.lineWidth = wd; } else { ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = wd + 2; }
+        ctx.stroke();
+      }
+    }
+    if (hot) { ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = al * 0.35; ctx.strokeStyle = col; ctx.lineWidth = 14; ctx.beginPath(); for (let i = 0; i <= n; i++) { const p = pt(Math.min(k, i / N)); i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); } ctx.stroke(); ctx.lineWidth = 8; ctx.stroke(); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = al; }
+    if (k >= 1) {
+      const g = S.easeOutBack(S.clamp((o.tl ?? 1) / 0.25)), tx = b.x - mx, ty = b.y - my, L = Math.hypot(tx, ty) || 1, dx = tx / L, dy = ty / L, hl = 30 * g, hw = 13 * g;
+      const bx = b.x - dx * hl, by = b.y - dy * hl;
+      ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(bx - dy * hw, by + dx * hw); ctx.lineTo(bx + dx * hl * 0.22, by + dy * hl * 0.22); ctx.lineTo(bx + dy * hw, by - dx * hw); ctx.closePath();
+      ctx.fillStyle = col; ctx.strokeStyle = 'rgba(20,14,4,0.9)'; ctx.lineWidth = 2.5; ctx.lineJoin = 'round'; ctx.stroke(); ctx.fill();
+      // pulse: a bead of light travelling voter -> target on a loop
+      const per = hot ? 0.9 : 1.3, ph = (((o.tl ?? 0) / per) + (o.phase || 0)) % 1;
+      for (let j = 0; j < 4; j++) { const u = ph - j * 0.035; if (u < 0) continue; const p = pt(u); ctx.fillStyle = `rgba(255,252,235,${(1 - j * 0.25) * (hot ? 0.95 : 0.7)})`; ctx.beginPath(); ctx.arc(p.x, p.y, (hot ? 6 : 4.5) * (1 - j * 0.14), 0, 6.3); ctx.fill(); }
+    }
     ctx.restore();
     return pt(k);
   };

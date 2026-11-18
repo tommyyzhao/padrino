@@ -48,6 +48,9 @@ class Seat(BaseModel):
     janitor_clean_shots_remaining: int | None = None
     # US-178: same lazy materialization pattern for Framer's one successful mark.
     framer_frame_shots_remaining: int | None = None
+    # In-game display name (``RolesAssigned.seat_names``). Presentation only:
+    # engine ids stay ``P0N`` and no mechanic reads it. None = unnamed seat.
+    display_name: str | None = None
 
 
 class Phase(BaseModel):
@@ -74,6 +77,9 @@ class GameState(BaseModel):
     terminal_result: str | None = None
     terminal_reason: str | None = None
     win_condition_triggers: tuple[str, ...] = ()
+    # NOMINATION_TRIAL rulesets: the seat on trial between ``NominationResolved``
+    # and ``TrialResolved``; None otherwise (always None for plurality rulesets).
+    accused: str | None = None
 
     def living_seats(self) -> list[Seat]:
         """Return every seat with `alive=True`, preserving seat order."""

@@ -47,7 +47,8 @@ from padrino.core.engine.state import GameState, Seat
 from padrino.core.enums import ActionType
 from padrino.core.observation_privacy import assert_ranked_observation_safe
 from padrino.core.observations import Ruleset, build_observation, format_phase_id
-from padrino.llm.adapter import LlmAdapter
+from padrino.core.seat_names import canonicalize_action_target, names_from_state
+from padrino.llm.adapter import LlmAdapter, ProviderNoContestError
 from padrino.observability.events import (
     EVENT_LLM_CALL_COMPLETED,
     EVENT_LLM_CALL_EXHAUSTED,
@@ -60,6 +61,9 @@ _REASON_TIMEOUT = "TIMEOUT"
 _REASON_PROVIDER_ERROR = "PROVIDER_ERROR"
 _REASON_PROVIDER_UNFUNDED = "provider_unfunded"
 _REASON_ILLEGAL_ACTION = "ILLEGAL_ACTION"
+# A provider that rejects a sampling parameter (e.g. ``param_rejected:temperature``) is a
+# config error, not a flaky seat: coercing to NOOP would silently corrupt the run.
+_PARAM_REJECTED_PREFIX = "param_rejected:"
 _logger = structlog.get_logger("padrino.llm")
 
 
@@ -116,6 +120,7 @@ class _SeatOutcome:
     response: AgentResponse
     failure_event: dict[str, Any] | None
     provider_failure: str | None = None
+    fatal_reason: str | None = None
 
 
 async def run_tick(
@@ -157,6 +162,10 @@ async def run_tick(
         for seat in eligible_seats
     ]
     outcomes = await asyncio.gather(*tasks)
+
+    for outcome in outcomes:
+        if outcome.fatal_reason is not None:
+            raise ProviderNoContestError(reason=outcome.fatal_reason, seat=outcome.seat_id)
 
     final: dict[str, AgentResponse] = {}
     provider_failures: dict[str, str] = {}
@@ -224,6 +233,14 @@ async def _call_one_seat(
 
         if result.status == "exhausted" or result.failure_reason is not None:
             failure = result.failure
+            fatal = str(result.failure_reason or "")
+            if fatal.startswith(_PARAM_REJECTED_PREFIX):
+                return _SeatOutcome(
+                    seat_id=seat.public_player_id,
+                    response=coerce_response_failure(state.current_phase, fatal),
+                    failure_event=None,
+                    fatal_reason=fatal,
+                )
             unfunded = result.error == _REASON_PROVIDER_UNFUNDED
             reason = (
                 _REASON_PROVIDER_UNFUNDED
@@ -273,6 +290,14 @@ async def _call_one_seat(
                 },
                 # Truncation (finish_reason=length) is an output problem, not an
                 # unresponsive seat: visible as OutputInvalid, never fed to the breaker.
+            )
+
+        # A named game lets a model answer with a name or a seat id; the engine
+        # only ever sees the id.
+        names = names_from_state(state)
+        if names:
+            parsed = parsed.model_copy(
+                update={"action": canonicalize_action_target(parsed.action, names)}
             )
 
         illegal_reason = _illegal_action_reason(state, seat, parsed.action, phase_id)

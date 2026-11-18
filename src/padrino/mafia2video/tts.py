@@ -2,8 +2,12 @@
 
 ``synthesize`` turns ``ClipSpec`` rows into trimmed, loudness-matched 24 kHz mono wavs. Calls are
 spread round-robin over the key pool (3 requests/min/key/model on the free tier), 429s put a key
-on cooldown until Google's retry time, a per-day violation kills that key for the model, and the
-model chain (best first) is walked when a model is exhausted or rejects the request.
+on cooldown until Google's retry time, and a per-day violation kills that key for the model.
+
+One film uses exactly one TTS model: the same prebuilt voice sounds different on another model.
+There is no fallback chain and no cross-model cache hit. When the model's quota is spent the run
+stops with ``QuotaExhausted`` (a ``TTSError``); finished clips are cached, so rerunning later with
+the same model resumes. A clip QA flags is never kept, never cached and never shipped.
 
 Keys are only ever sent as the ``x-goog-api-key`` header and are scrubbed from error text.
 """
@@ -38,7 +42,8 @@ Samples = npt.NDArray[np.float32]
 
 KEY_REF = "env:PADRINO_TTS_GEMINI_API_KEYS"
 # gemini-2.5-flash-preview-tts is gone (HTTP 400), so it is not in the default chain.
-MODELS = ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview")
+DEFAULT_MODEL = "gemini-3.8-flash-tts"
+MODELS = (DEFAULT_MODEL,)  # kept for callers that list the film's model; never a fallback chain
 # Bump when the prompt format changes so clips made with an older one are never reused.
 PROMPT_VERSION = "v2-audio-profile"
 ASR_MODEL = "gemini-3.5-flash"
@@ -65,6 +70,10 @@ KEEP_S = 0.06
 
 class TTSError(RuntimeError):
     """Synthesis failed; message never contains key material."""
+
+
+class QuotaExhausted(TTSError):
+    """The film's one TTS model has no quota left. Rerun with the same model to resume."""
 
 
 # ---------------------------------------------------------------------------
@@ -618,6 +627,11 @@ def synthesize(
     cache = (cache_dir or DEFAULT_CACHE).expanduser()
     cache.mkdir(parents=True, exist_ok=True)
     chain = tuple(models) if provider == "gemini" else ("gcp-chirp3-hd",)
+    if len(chain) != 1:
+        raise TTSError(f"exactly one TTS model per film (got {len(chain)}): mixed timbres")
+    model = chain[0]
+    _pin_model(out_dir, model)
+    halted = threading.Event()  # set when the model's quota is spent: stop spending requests
     http = client or httpx.Client(timeout=180.0)
     gem: Gemini | None = None
     if provider == "gemini":
@@ -651,16 +665,16 @@ def synthesize(
         attempt, budget, last_flags = 0, retries + 1, []
         while attempt < budget:
             attempt += 1
-            got: tuple[str, Samples] | None = None
-            for model in chain:
-                try:
-                    got = (model, render(model, spec))
-                    break
-                except (Exhausted, Rejected, TTSError) as e:
-                    errors.append(f"{model}: {type(e).__name__} {e}")
-            if got is None:
+            if halted.is_set():
+                raise QuotaExhausted(f"clip {spec.id}: not attempted, quota exhausted")
+            try:
+                raw = render(model, spec)
+            except Exhausted:
+                halted.set()
+                raise QuotaExhausted(f"clip {spec.id}: {model} quota exhausted") from None
+            except (Rejected, TTSError) as e:
+                errors.append(f"{model}: {type(e).__name__} {e}")
                 break
-            model, raw = got
             final = _finish(raw)
             dur = len(final) / TTS_SR
             w, ins = listen_wer(final, spec.text)
@@ -671,7 +685,7 @@ def synthesize(
                 continue  # never kept, whatever its score
             qa_state = "skipped" if not qa or gem is None else ("unverified" if w is None else "ok")
             if flags:
-                qa_state = "flagged"
+                continue  # a flagged take is never kept: re-roll, else the clip stays missing
             meta = {
                 "model": model, "wer": w, "insertions": ins, "flags": flags, "qa": qa_state,
                 "attempts": attempt,
@@ -682,18 +696,18 @@ def synthesize(
             if not flags:
                 break
         if best is None:
-            why = f"every take leaked ({last_flags})" if last_flags else "every model failed"
+            why = f"every take flagged by QA ({last_flags})" if last_flags else "the model failed"
             raise TTSError(f"clip {spec.id}: {why} {'; '.join(errors)[:300]}".strip())
         best[2]["attempts"] = attempt
         return best[1], best[2]
 
     def one(key: tuple[str, str, str]) -> tuple[Samples, dict[str, Any]]:
         voice, style, text = key
-        for model in chain:  # cache hit on any model in the chain, best first
-            ck = cache / f"{cache_key(model, voice, style, text)}.wav"
-            if ck.exists():
-                meta_p = ck.with_suffix(".json")
-                meta = json.loads(meta_p.read_text()) if meta_p.exists() else {"model": model}
+        ck = cache / f"{cache_key(model, voice, style, text)}.wav"  # this film's model only
+        if ck.exists():
+            meta_p = ck.with_suffix(".json")
+            meta = json.loads(meta_p.read_text()) if meta_p.exists() else {"model": model}
+            if meta.get("qa") != "flagged" and meta.get("model", model) == model:
                 data, _ = read_wav(ck)
                 return data, {**meta, "cache_hit": True}
         spec = next(s for s in specs if (s.voice, s.style, s.text) == key)
@@ -744,11 +758,48 @@ def synthesize(
     (out_dir / "tts-report.json").write_text(json.dumps(report, indent=2, sort_keys=True))
     if any(r.get("qa") == "missing" for r in report.values()):
         miss = [k for k, r in report.items() if r.get("qa") == "missing"]
+        if halted.is_set():
+            raise QuotaExhausted(
+                f"{model} quota exhausted with {len(miss)} of {len(specs)} clips left; finished "
+                f"clips are cached. Rerun with the same model ({model}) to resume. First: {miss[:5]}"
+            )
         raise TTSError(
             f"{len(miss)} of {len(specs)} clips not synthesized (quota?); rerun to resume from "
             f"cache. First: {miss[:5]}"
         )
     return paths
+
+
+def _pin_model(out_dir: Path, model: str) -> None:
+    """Record the film's model in ``out_dir``; refuse to mix in clips from another model."""
+    pin = out_dir / "tts-model.json"
+    if pin.exists():
+        have = json.loads(pin.read_text()).get("model")
+        if have != model:
+            raise TTSError(
+                f"{out_dir} holds clips from {have!r}, not {model!r}: one model per film. "
+                "Use a fresh clips directory or the original model."
+            )
+    else:
+        pin.write_text(json.dumps({"model": model}))
+
+
+def assert_shippable(out_dir: Path, *, allow_unverified: bool = False) -> None:
+    """Raise ``TTSError`` unless every clip in ``tts-report.json`` is safe to ship.
+
+    Missing and flagged clips never ship; unverified ones (ASR was down) need ``allow_unverified``
+    or a ``verify`` pass first. One model only.
+    """
+    report: dict[str, Any] = json.loads((out_dir / "tts-report.json").read_text())
+    bad = {"missing", "flagged"} | (set() if allow_unverified else {"unverified"})
+    blocked = sorted(k for k, r in report.items() if r.get("qa") in bad)
+    if blocked:
+        raise TTSError(
+            f"{len(blocked)} clips blocked by QA (missing/flagged/unverified): {blocked[:8]}"
+        )
+    models = {r.get("model") for r in report.values()}
+    if len(models) > 1:
+        raise TTSError(f"clips from several TTS models {sorted(map(str, models))}: mixed timbres")
 
 
 def verify(

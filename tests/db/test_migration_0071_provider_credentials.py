@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from padrino.db.base import Base, create_engine, create_session_factory
 from padrino.db.models import Game, GameEvent, OpenRouterPkceFlow, Principal, ProviderCredential
 from padrino.db.repositories import human_principals, provider_credentials
+from tests.db._heads import EXPECTED_HEAD
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
@@ -98,7 +99,7 @@ def test_0071_follows_0070_and_round_trips_credential_and_pkce_tables(sqlite_db:
     config = _alembic_config()
     script = ScriptDirectory.from_config(config)
 
-    assert script.get_heads() == ["0075"]
+    assert script.get_heads() == [EXPECTED_HEAD]
     assert script.get_revision("0071").down_revision == "0070"
 
     command.upgrade(config, "0070")

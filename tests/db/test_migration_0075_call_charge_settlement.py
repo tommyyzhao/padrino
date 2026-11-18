@@ -12,6 +12,8 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
+from tests.db._heads import EXPECTED_HEAD
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
 
@@ -44,7 +46,7 @@ def test_0075_binds_settlements_to_calls_and_round_trips(sqlite_db: Path) -> Non
     config = _config()
     script = ScriptDirectory.from_config(config)
 
-    assert script.get_heads() == ["0075"]
+    assert script.get_heads() == [EXPECTED_HEAD]
     assert script.get_revision("0075").down_revision == "0074"
 
     command.upgrade(config, "0074")

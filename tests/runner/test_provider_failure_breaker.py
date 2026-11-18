@@ -56,7 +56,7 @@ def _failure(reason: str, response: AgentResponse) -> AdapterResult:
         status="exhausted",
         error="APIConnectionError: down",
         failure=LlmCallFailed(error_kind="APIConnectionError", error_message="down", attempts=3),
-        failure_reason=reason,  # type: ignore[arg-type]
+        failure_reason=reason,
     )
 
 
@@ -300,3 +300,23 @@ async def test_cancelled_call_still_leaves_a_row(
     assert len(rows) == 1
     assert rows[0].status == "provider_error"
     assert rows[0].cost_usd is None
+
+
+@pytest.mark.parametrize("reason", ["PARAM_REJECTED", "param_rejected:temperature"])
+async def test_param_rejected_fails_the_game_loudly_instead_of_coercing(reason: str) -> None:
+    class _Rejecting(_FlakySeatAdapter):
+        async def complete(self, observation: Observation) -> AdapterResult:
+            result = await DeterministicMockAdapter.complete(self._inner, observation)
+            if observation.you.player_id != self._bad:
+                return result
+            # model_construct: the vocabulary is widened by the adapter lane; the runner
+            # only reads the ``param_rejected:`` prefix.
+            fields = {**dict(result), "status": "exhausted"}
+            fields["failure_reason"] = "param_rejected:temperature"
+            return AdapterResult.model_construct(**fields)
+
+    adapter = _Rejecting("P01", lambda _n: True)
+    with pytest.raises(ProviderNoContestError) as raised:
+        await run_game(_config(), adapter, ranked=False)
+    assert raised.value.reason == "param_rejected:temperature"
+    assert raised.value.seat == "P01"
