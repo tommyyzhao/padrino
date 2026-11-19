@@ -1,4 +1,4 @@
-"""Reporting-name ledger: name mirror, run metadata, match_performances view.
+"""Reporting ledger: model key, run metadata, match_performances view.
 
 Revision ID: 0076
 Revises: 0075
@@ -49,7 +49,6 @@ SELECT
     s.seat_index AS seat_index,
     g.status AS game_status,
     g.ruleset_id AS ruleset_id,
-    rn.reporting_name AS reporting_name,
     mc.canonical_key AS model_key,
     s.role AS role,
     s.faction AS faction,
@@ -68,28 +67,13 @@ FROM game_seats s
 JOIN games g ON g.id = s.game_id
 LEFT JOIN agent_builds ab ON ab.id = s.agent_build_id
 LEFT JOIN model_configs mc ON mc.id = ab.model_config_id
-LEFT JOIN reporting_names rn ON rn.canonical_key = mc.canonical_key
 """
 
 
 def upgrade() -> None:
-    """Add the reporting-name mirror, run metadata, and the performance view."""
-    op.create_table(
-        "reporting_names",
-        sa.Column("id", sa.Uuid(), primary_key=True),
-        sa.Column("canonical_key", sa.String(), nullable=False, unique=True),
-        sa.Column("reporting_name", sa.String(), nullable=False, unique=True),
-        sa.Column(
-            "model_config_id",
-            sa.Uuid(),
-            sa.ForeignKey("model_configs.id", ondelete="RESTRICT"),
-            nullable=True,
-        ),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-    )
-
-    # One source of truth for the lab map is reporting/names.py; writers store its output here
-    # (showcase on seed, ingest on backfill) and the view joins on it.
+    """Add the model key, run metadata, and the performance view."""
+    # One source of truth for the lab map is model_names.py; writers store its output here
+    # (showcase on seed, ingest on backfill) and the view reads it as model_key.
     op.add_column("model_configs", sa.Column("canonical_key", sa.String(), nullable=True))
 
     op.add_column("games", sa.Column("git_sha", sa.String(), nullable=True))
@@ -110,7 +94,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Remove the view first, then columns, then the mirror table."""
+    """Remove the view first, then the columns."""
     op.execute("DROP VIEW match_performances")
 
     op.drop_column("game_seats", "served_model")
@@ -125,5 +109,3 @@ def downgrade() -> None:
     op.drop_column("games", "gateway_base_host")
     op.drop_column("games", "git_dirty")
     op.drop_column("games", "git_sha")
-
-    op.drop_table("reporting_names")

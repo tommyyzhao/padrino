@@ -47,9 +47,12 @@ RATING_CONTEXT_DISPLAY_LABEL: Final[str] = "Mini 7 v2 canonical team"
 DAY_STRUCTURE: Final[str] = "NOMINATION_TRIAL"
 REVEAL_ROLE_ON_DEATH: Final[bool] = True
 NOMINATION_THRESHOLD: Final[int] = 2
+# The runner gives every seat a seeded first name when the caller supplies none.
+AUTO_SEAT_NAMES: Final[bool] = True
 
 __all__ = [
     "ALT_WIN_CONDITIONS",
+    "AUTO_SEAT_NAMES",
     "DAY_STRUCTURE",
     "DISCUSSION_ROUNDS_PER_DAY",
     "FACTION_MUTATION_ALLOWED",

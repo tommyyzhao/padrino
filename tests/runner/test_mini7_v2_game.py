@@ -310,3 +310,66 @@ async def test_names_work_on_a_v1_game_and_bad_names_fail_fast() -> None:
             DeterministicMockAdapter({}),
             ranked=False,
         )
+
+
+# ---- auto seat names (benchmark / ranked) ---------------------------------------------
+
+LAB_WORDS = ("claude", "gpt", "grok", "gemini", "muse", "minimax", "anthropic", "openai", "xai")
+
+
+async def test_v2_game_without_names_gets_seeded_first_names_recorded_in_roles_assigned() -> None:
+    from padrino.seat_naming import NAME_POOL, random_seat_names
+
+    outcome, _, _ = await _run()
+    recorded = _events(outcome, "RolesAssigned")[0]["payload"]["seat_names"]
+    assert recorded == random_seat_names(SEED, [f"P0{i}" for i in range(1, 8)])
+    assert len(set(recorded.values())) == 7 and set(recorded.values()) <= set(NAME_POOL)
+    again, _, _ = await _run()
+    assert [s.event_hash for s in again.event_log.events] == [
+        s.event_hash for s in outcome.event_log.events
+    ]
+
+
+async def test_ranked_v2_prompts_carry_names_but_no_model_provider_or_lab_word() -> None:
+    roster, actions = town_win_actions(SEED)
+    dumps: list[str] = []
+
+    class Spy(DeterministicMockAdapter):
+        async def complete(self, observation: Observation) -> AdapterResult:
+            dumps.append(observation.model_dump_json())
+            return await super().complete(observation)
+
+    outcome = await run_game(_config(), Spy(v2_script(roster.all, actions)), ranked=True)
+    names = _events(outcome, "RolesAssigned")[0]["payload"]["seat_names"]
+    assert dumps and not any(f'"P0{i}"' in "".join(dumps) for i in range(1, 8))
+    assert any(n in "".join(dumps) for n in names.values())
+    blob = "".join(dumps).lower()
+    for word in (*LAB_WORDS, "model_name", "provider", "agent_build"):
+        assert word not in blob, word
+
+
+async def test_ranked_game_refuses_caller_supplied_names() -> None:
+    with pytest.raises(ValueError, match="ranked"):
+        await run_game(_config(seat_names=NAMES), DeterministicMockAdapter({}), ranked=True)
+    with pytest.raises(ValueError, match="ranked"):  # v1 too: the rule is about ranked, not v2
+        await run_game(
+            GameConfig(game_id="G", game_seed="s", timeout_s=1.0, seat_names=NAMES),
+            DeterministicMockAdapter({}),
+            ranked=True,
+        )
+
+
+def test_auto_naming_is_on_for_v2_only_and_changes_no_v1_rules_hash() -> None:
+    from padrino.core.rulesets import BUILTIN_RULESET_IDS
+
+    assert mini7_v2.AUTO_SEAT_NAMES is True
+    for ruleset_id in BUILTIN_RULESET_IDS:
+        ruleset = get_ruleset(ruleset_id)
+        assert bool(getattr(ruleset, "AUTO_SEAT_NAMES", False)) is (ruleset_id == "mini7_v2")
+        body = canonical_rules_dict(snapshot_from_ruleset(ruleset))
+        assert ("auto_seat_names" in body) is (ruleset_id == "mini7_v2")
+
+
+async def test_opting_out_of_auto_names_leaves_a_v2_game_nameless() -> None:
+    outcome, _, _ = await _run(auto_seat_names=False)
+    assert "seat_names" not in _events(outcome, "RolesAssigned")[0]["payload"]

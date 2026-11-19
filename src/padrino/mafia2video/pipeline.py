@@ -22,7 +22,6 @@ from typing import Any
 from padrino.llm.secrets import resolve_secret
 from padrino.mafia2video.cast import build_cast, load_registry
 from padrino.mafia2video.director import DEFAULT_DIRECTOR_MODEL, direct, gateway_complete
-from padrino.mafia2video.names import reporting_names_for
 from padrino.mafia2video.preflight import preflight
 from padrino.mafia2video.schema import Script
 from padrino.mafia2video.source import GameRecord, load_game
@@ -85,7 +84,7 @@ async def make_script(
     if path.exists():
         _log(f"script: reusing {path} (delete it to re-direct)")
         return Script.model_validate_json(path.read_text("utf-8"))
-    cast = build_cast(record, reporting_names=reporting_names_for(record))
+    cast = build_cast(record)
     if not polish:
         _log("director: off (deterministic plan, templated narration)")
         script, transcript = await direct(record, cast, None)

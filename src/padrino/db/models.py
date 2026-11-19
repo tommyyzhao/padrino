@@ -85,7 +85,7 @@ class ModelConfig(Base):
     )
     catalog_canonical_slug: Mapped[str | None] = mapped_column(String, nullable=True)
     catalog_identity_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    # ``<lab>/<model id>`` from reporting.names.canonical_model_key; joins reporting_names.
+    # ``<lab>/<model id>`` from model_names.canonical_model_key; the ledger view keys on it.
     canonical_key: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow

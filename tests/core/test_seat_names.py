@@ -9,6 +9,7 @@ import pytest
 from padrino.core.engine.actions import Action
 from padrino.core.enums import ActionType
 from padrino.core.seat_names import (
+    NAME_MAX_CHARS,
     canonicalize_action_target,
     rename_seat_ids,
     resolve_seat_target,
@@ -31,7 +32,7 @@ def test_valid_names_pass_through() -> None:
         {**NAMES, "P07": "p9"},
         {**NAMES, "P07": ""},
         {**NAMES, "P07": " Gus"},
-        {**NAMES, "P07": "x" * 25},
+        {**NAMES, "P07": "x" * (NAME_MAX_CHARS + 1)},
         {**NAMES, "P07": 'Gu"s'},
         {**NAMES, "P07": "Gu\ns"},
     ],

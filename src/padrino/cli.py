@@ -307,7 +307,7 @@ def showcase(
     models: list[str] = typer.Argument(
         None,
         metavar="[MODEL ...]",
-        help="Seven gateway model slugs in seat order; duplicates allowed. Omit with --plan.",
+        help="Seven gateway model slugs in seat order; duplicates need --casual. Omit with --plan.",
     ),
     plan: Path | None = typer.Option(
         None, "--plan", help="batch-plan JSON; run the game at --game-index."
@@ -338,13 +338,13 @@ def showcase(
         "--language",
         help="Public chat language rule for showcase prompts only; 'none' disables it.",
     ),
-    no_seat_names: bool = typer.Option(
+    casual: bool = typer.Option(
         False,
-        "--no-seat-names",
-        help="Show bare P0N seat ids, not reporting names (v1 replication runs).",
+        "--casual",
+        help="Casual game: duplicate models allowed, seats show model names, identity transparent.",
     ),
 ) -> None:
-    """Run one anonymous, unranked AI showcase for localhost viewing."""
+    """Run one unranked AI showcase for localhost viewing (anonymous benchmark by default)."""
     from padrino.showcase import ShowcaseError, load_batch_game, run_showcase
 
     try:
@@ -362,7 +362,7 @@ def showcase(
                 seed=seed,
                 key_ref=key_ref,
                 language=None if language.lower() == "none" else language,
-                use_seat_names=not no_seat_names,
+                casual=casual,
             )
         )
     except ShowcaseError as exc:
@@ -1034,57 +1034,12 @@ def smoke_localhost(
         raise typer.Exit(code=1)
 
 
-reporting_names_app = typer.Typer(
-    name="reporting-names",
-    help="List and assign persistent pseudonymous reporting names per model.",
-    no_args_is_help=True,
-)
-app.add_typer(reporting_names_app, name="reporting-names")
-
 _REPORTING_DB_URL = typer.Option(
     "sqlite+aiosqlite:///./padrino.db",
     "--db-url",
     envvar="PADRINO_DB_URL",
     help="SQLAlchemy async URL for the Padrino database.",
 )
-
-
-@reporting_names_app.command("list")
-def reporting_names_list(db_url: str = _REPORTING_DB_URL) -> None:
-    """Print each canonical model key with its reporting name."""
-    from padrino.db.base import create_engine
-    from padrino.reporting.registry import list_reporting_names
-
-    async def _run() -> list[tuple[str, str]]:
-        engine = create_engine(db_url)
-        try:
-            return await list_reporting_names(engine)
-        finally:
-            await engine.dispose()
-
-    for key, name in asyncio.run(_run()):
-        typer.echo(f"{name}\t{key}")
-
-
-@reporting_names_app.command("assign")
-def reporting_names_assign(
-    canonical_key: str = typer.Argument(
-        ..., help="Canonical model key, e.g. gateway/cc/claude-haiku-5-5."
-    ),
-    db_url: str = _REPORTING_DB_URL,
-) -> None:
-    """Assign a reporting name, or print the existing one. Never reassigns."""
-    from padrino.db.base import create_engine
-    from padrino.reporting.registry import assign_reporting_name
-
-    async def _run() -> str:
-        engine = create_engine(db_url)
-        try:
-            return await assign_reporting_name(engine, canonical_key)
-        finally:
-            await engine.dispose()
-
-    typer.echo(asyncio.run(_run()))
 
 
 @game_app.command("reap-orphans")

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -12,6 +11,7 @@ import yaml
 
 from padrino.mafia2video.schema import CastMember, Fate
 from padrino.mafia2video.source import GameRecord
+from padrino.model_names import pretty_model_name
 
 _DAY_RE = re.compile(r"_(\d+)_")
 
@@ -30,15 +30,13 @@ def load_registry(path: Path | None = None) -> dict[str, Any]:
     return data
 
 
-def pretty_name(slug: str, names: dict[str, str]) -> str:
-    base = slug.rsplit("/", 1)[-1]
-    if base in names:
-        return names[base]
-    # claude-sonnet-5-5 -> Claude Sonnet 5.5
-    m = re.match(r"^(.*?)-(\d+)-(\d+)$", base)
-    stem, ver = (m.group(1), f"{m.group(2)}.{m.group(3)}") if m else (base, "")
-    words = " ".join(w.capitalize() if w.islower() else w for w in stem.split("-"))
-    return f"{words} {ver}".strip()
+def _seat_names(record: GameRecord) -> dict[str, str]:
+    """The in-game names the game itself recorded in ``RolesAssigned`` (empty when unnamed)."""
+    for e in record.events:
+        if e.type == "RolesAssigned":
+            names = e.payload.get("seat_names")
+            return {str(k): str(v) for k, v in names.items()} if isinstance(names, dict) else {}
+    return {}
 
 
 def _fates(record: GameRecord) -> dict[str, Fate]:
@@ -58,11 +56,11 @@ def _fates(record: GameRecord) -> dict[str, Fate]:
 def build_cast(
     record: GameRecord,
     registry: dict[str, Any] | None = None,
-    reporting_names: Mapping[str, str] | None = None,
 ) -> tuple[CastMember, ...]:
-    """Seats -> cast. ``reporting_names`` maps a seat's model slug to its persistent reporting name.
+    """Seats -> cast. ``name`` is the seat's recorded in-game name (``RolesAssigned.seat_names``).
 
-    A model with no entry keeps ``name == ""`` and is shown by its model name. Raises ``CastError``
+    An unnamed game, or a name equal to the model's display name, keeps ``name == ""`` and the
+    seat is shown by its model name. Raises ``CastError``
     for a model no registry row matches, an unknown lab, or when the spare voices run out, so a
     bad cast fails here and never after TTS has been paid for.
     """
@@ -70,7 +68,7 @@ def build_cast(
     labs: dict[str, dict[str, str]] = reg["labs"]
     rows: list[dict[str, str]] = reg["models"]
     spare = list(reg.get("spare_voices", []))
-    names = reporting_names or {}
+    names = _seat_names(record)
     fates = _fates(record)
     used: set[str] = set()
     cast: list[CastMember] = []
@@ -91,13 +89,15 @@ def build_cast(
             if not voice:
                 raise CastError(f"{s.seat}: no spare voice left; two seats would share a timbre")
         used.add(voice)
+        model_name = pretty_model_name(s.model_slug)
+        name = names.get(s.seat, "")
         cast.append(
             CastMember(
                 seat=s.seat,
                 seat_index=s.seat_index,
                 model_slug=s.model_slug,
-                model_name=pretty_name(s.model_slug, reg.get("names", {})),
-                name=names.get(s.model_slug, ""),
+                model_name=model_name,
+                name="" if name == model_name else name,
                 lab=lab["name"],
                 logo=lab["logo"],
                 color=lab["color"],

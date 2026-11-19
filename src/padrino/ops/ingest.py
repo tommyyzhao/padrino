@@ -19,18 +19,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from padrino.bootstrap import _run_migrations
 from padrino.db.base import create_engine
 from padrino.db.game_status import GAME_STATUS_COMPLETED
-from padrino.reporting.names import canonical_model_key
-from padrino.reporting.registry import assign_reporting_name
+from padrino.model_names import canonical_model_key
 
 _BATCH = 500
 _SKIP_TABLES = frozenset({"alembic_version"})
 # Seeded with random uuid4 ids per DB (0005_seed_canonical_prompts), so the same
 # canonical row has different PKs across batches. Dedupe on the natural key, then
-# remap PKs and every FK that references the table. ``reporting_names`` is keyed the
-# same way: every batch DB mints its own row ids for the same canonical_key.
+# remap PKs and every FK that references the table.
 _NATURAL_KEYS: dict[str, tuple[str, ...]] = {
     "prompt_versions": ("prompt_hash",),
-    "reporting_names": ("canonical_key",),
 }
 
 
@@ -100,16 +97,6 @@ async def ingest(
                     for fk in src_t.foreign_keys
                     if fk.column.table.name in _NATURAL_KEYS
                 ]
-                name_owner: dict[Any, Any] = {}
-                if name == "reporting_names":
-                    name_owner = {
-                        r[0]: r[1]
-                        for r in (
-                            await dconn.execute(
-                                sa.select(table.c.reporting_name, table.c.canonical_key)
-                            )
-                        ).tuples()
-                    }
                 src_pks: set[tuple[Any, ...]] = set()
                 remapped_pks: set[tuple[Any, ...]] = set()
                 source_rows = 0
@@ -134,16 +121,6 @@ async def ingest(
                                     remapped_pks.add(key)
                                     continue
                                 by_natural[nk] = key[0]
-                            if name == "reporting_names":
-                                holder = name_owner.get(row["reporting_name"])
-                                if holder is not None and holder != row["canonical_key"]:
-                                    raise ValueError(
-                                        f"reporting name {row['reporting_name']!r} is held by "
-                                        f"{holder!r} in the destination but by "
-                                        f"{row['canonical_key']!r} in the source; reconcile "
-                                        "the batch names before ingesting"
-                                    )
-                                name_owner[row["reporting_name"]] = row["canonical_key"]
                             fresh.append(row)
                             existing.add(key)
                         if fresh:
@@ -163,7 +140,7 @@ async def ingest(
                     dconn, dst_md, sorted(copied_games, key=str), invalid_reason, revalidate
                 )
 
-        await _backfill_reporting_names(dst, dst_md)
+        await _backfill_canonical_keys(dst, dst_md)
         return counts
     finally:
         await src.dispose()
@@ -238,11 +215,10 @@ async def _apply_validity(
             )
 
 
-async def _backfill_reporting_names(dst: AsyncEngine, md: sa.MetaData) -> None:
-    """Assign a reporting name to every destination model config and link it."""
+async def _backfill_canonical_keys(dst: AsyncEngine, md: sa.MetaData) -> None:
+    """Set ``canonical_key`` on every destination model config that lacks one."""
     mc = md.tables["model_configs"]
     mp = md.tables["model_providers"]
-    rn = md.tables["reporting_names"]
     async with dst.connect() as conn:
         pairs = (
             await conn.execute(
@@ -250,17 +226,9 @@ async def _backfill_reporting_names(dst: AsyncEngine, md: sa.MetaData) -> None:
             )
         ).all()
     for provider, model_name, config_id in pairs:
-        key = canonical_model_key(provider, model_name)
-        await assign_reporting_name(dst, key)
         async with dst.begin() as conn:
-            # The match_performances view joins reporting_names on this column.
             await conn.execute(
                 mc.update()
                 .where(mc.c.id == config_id, mc.c.canonical_key.is_(None))
-                .values(canonical_key=key)
-            )
-            await conn.execute(
-                rn.update()
-                .where(rn.c.canonical_key == key, rn.c.model_config_id.is_(None))
-                .values(model_config_id=config_id)
+                .values(canonical_key=canonical_model_key(provider, model_name))
             )

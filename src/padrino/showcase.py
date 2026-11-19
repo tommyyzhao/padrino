@@ -18,7 +18,7 @@ import litellm
 from sqlalchemy import event, func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from padrino.bootstrap import _run_migrations
 from padrino.core.engine.role_assignment import Ruleset, assign_roles
@@ -41,10 +41,10 @@ from padrino.llm.prompts import (
 )
 from padrino.llm.retry import DEFAULT_RETRY_ON
 from padrino.llm.secrets import SecretResolutionError, resolve_secret
+from padrino.model_names import canonical_model_key, pretty_model_name
 from padrino.public.broadcast_index import mark_hidden, mark_live, mark_recent
-from padrino.reporting.names import canonical_model_key
-from padrino.reporting.registry import assign_reporting_name
 from padrino.runner.game_runner import GameConfig, GamePersistence, run_game
+from padrino.seat_naming import casual_seat_names
 from padrino.settings import Settings
 
 DEFAULT_DB_URL = "sqlite+aiosqlite:///./padrino-showcase.db"
@@ -79,7 +79,9 @@ class ShowcaseSummary(TypedDict):
     estimated_calls: int
 
 
-def _validate(models: Sequence[str], db_url: str, base_url: str, key_ref: str) -> None:
+def _validate(
+    models: Sequence[str], db_url: str, base_url: str, key_ref: str, *, casual: bool = False
+) -> None:
     ruleset = get_ruleset("mini7_v1")
     if len(models) != ruleset.PLAYER_COUNT:
         raise ShowcaseError(f"mini7_v1 requires exactly {ruleset.PLAYER_COUNT} model slugs")
@@ -87,8 +89,8 @@ def _validate(models: Sequence[str], db_url: str, base_url: str, key_ref: str) -
         raise ShowcaseError(
             "Models must be provider/model slugs, without whitespace or credentials"
         )
-    # The same model in two seats would confound model-level results.
-    if len(set(models)) != len(models):
+    # The same model in two seats would confound model-level results; casual games allow it.
+    if not casual and len(set(models)) != len(models):
         duplicates = sorted({slug for slug in models if models.count(slug) > 1})
         raise ShowcaseError(f"Duplicate models not allowed in one game: {', '.join(duplicates)}")
     # ponytail: moderation is skipped for local SQLite only; before any public
@@ -289,7 +291,7 @@ async def _seed_builds(
             session.add(model)
             await session.flush()
         if canonical_keys is not None and model.canonical_key is None:
-            # The ledger view joins reporting_names on this; one lab map (reporting/names.py).
+            # The ledger view groups on this; one lab map (model_names.py).
             model.canonical_key = canonical_keys[slug]
         build = (
             await session.execute(
@@ -436,14 +438,12 @@ def _canonical_keys(models: Sequence[str]) -> dict[str, str]:
         raise ShowcaseError(str(exc)) from None
 
 
-async def _seat_names(
-    engine: AsyncEngine, models: Sequence[str], keys: Mapping[str, str]
-) -> dict[str, str]:
-    """Map each seat id to its registry reporting name, one per model slug."""
-    names: dict[str, str] = {}
-    for index, slug in enumerate(models):
-        names[f"P{index + 1:02d}"] = await assign_reporting_name(engine, keys[slug])
-    return names
+def _casual_seat_names(models: Sequence[str]) -> dict[str, str]:
+    """Seat id -> model display name; copies of one model are numbered ``#1``, ``#2``."""
+    return casual_seat_names(
+        [f"P{index + 1:02d}" for index in range(len(models))],
+        [pretty_model_name(slug) for slug in models],
+    )
 
 
 async def run_showcase(
@@ -456,17 +456,18 @@ async def run_showcase(
     adapter_factory: AdapterFactory | None = None,
     language: str | None = DEFAULT_LANGUAGE,
     preflight: Preflight | None = None,
-    use_seat_names: bool = True,
+    casual: bool = False,
 ) -> ShowcaseSummary:
     """Preflight models, seed idempotently, publish before inference, persist one game.
 
     ``language`` adds a showcase-only chat-language rule to the system prompts (None
     disables it); canonical prompt rows/hashes are untouched. ``preflight`` defaults to a
     real bounded call per slug unless ``adapter_factory`` is injected (tests).
-    ``use_seat_names`` shows each seat its registry reporting name; False keeps bare
-    ``P0N`` ids (v1 replication runs).
+    Default is benchmark mode: duplicate models are refused and seats carry no model identity
+    (the runner auto-names v2 games; v1 keeps bare ``P0N`` ids). ``casual`` allows duplicate
+    models, shows every seat its model name (copies numbered) and marks the game TRANSPARENT.
     """
-    _validate(models, db_url, base_url, key_ref)
+    _validate(models, db_url, base_url, key_ref, casual=casual)
     if language is not None and not re.fullmatch(r"[A-Za-z][A-Za-z -]{0,31}", language):
         raise ShowcaseError("--language must be a plain language name such as English")
     settings = Settings()
@@ -493,11 +494,7 @@ async def run_showcase(
     event.listen(engine.sync_engine, "connect", _sqlite_pragmas)
     session_factory = create_session_factory(engine)
     game_id: uuid.UUID | None = None
-    try:
-        seat_names = await _seat_names(engine, models, keys) if use_seat_names else None
-    except ValueError as exc:
-        await engine.dispose()
-        raise ShowcaseError(str(exc)) from None
+    seat_names = _casual_seat_names(models) if casual else None
     try:
         async with session_factory() as session, session.begin():
             builds = await _seed_builds(
@@ -512,7 +509,9 @@ async def run_showcase(
                 session, ruleset_id="mini7_v1", game_seed=game_seed, status=GAME_STATUS_RUNNING
             )
             game_id = game.id
-            game.identity_mode = IdentityMode.ANONYMOUS.value
+            game.identity_mode = (
+                IdentityMode.TRANSPARENT if casual else IdentityMode.ANONYMOUS
+            ).value
             for field, value in run_metadata(base_url).items():
                 setattr(game, field, value)
             game.started_at = datetime.now(UTC)

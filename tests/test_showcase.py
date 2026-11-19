@@ -52,7 +52,7 @@ SLUGS = [
     "gcli/grok-4.7",
     "muse/muse-spark-1.3-contributor",
 ]
-# Seven distinct models: duplicates are rejected before any run.
+# Seven distinct models: duplicates are rejected before any run (unless --casual).
 ROSTER = SLUGS[:7]
 SEED = "showcase-test"
 
@@ -216,12 +216,10 @@ async def test_default_factory_routes_through_gateway(
         )
 
     monkeypatch.setattr(litellm, "acompletion", completion)
-    # Bare P0N ids: the scripted mock keys on engine ids, which seat names would rename.
     result = await run_showcase(
         ROSTER,
         db_url=f"sqlite+aiosqlite:///{tmp_path / 'routing.db'}",
         seed=SEED,
-        use_seat_names=False,
     )
     assert requested == {"openai/" + slug for slug in ROSTER}
     assert sorted(preflighted) == sorted("openai/" + slug for slug in set(ROSTER))
@@ -470,7 +468,6 @@ async def test_param_rejected_is_named_with_seat_and_model(
             db_url=db_url,
             seed=SEED,
             adapter_factory=lambda _: SeatThreeRejectsTemperature(),
-            use_seat_names=False,
         )
     message = str(error.value) + capsys.readouterr().out
     assert "param_rejected:temperature" in message
@@ -534,50 +531,83 @@ async def test_unmappable_slug_fails_naming_the_model(tmp_path: Path) -> None:
         )
 
 
-async def test_seat_names_reach_game_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def _captured_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, models: list[str], **kwargs: Any
+) -> GameConfig:
     captured: list[GameConfig] = []
 
-    async def capture_run_game(config: GameConfig, *args: Any, **kwargs: Any) -> Any:
+    async def capture_run_game(config: GameConfig, *args: Any, **kw: Any) -> Any:
         captured.append(config)
         raise RuntimeError("stop after config capture")
 
     monkeypatch.setattr("padrino.showcase.run_game", capture_run_game)
     with pytest.raises(ShowcaseError):
         await run_showcase(
-            ROSTER,
+            models,
             db_url=f"sqlite+aiosqlite:///{tmp_path / 'names.db'}",
             seed=SEED,
             adapter_factory=lambda _: _scripted_factory({}),
+            **kwargs,
         )
     assert len(captured) == 1
-    names = captured[0].seat_names
-    assert names is not None
-    assert sorted(names) == [f"P{i:02d}" for i in range(1, 8)]
-    assert len(set(names.values())) == 7
-    assert all(name.strip() for name in names.values())
+    return captured[0]
 
 
-async def test_no_seat_names_leaves_config_bare(
+async def test_benchmark_mode_passes_no_names_so_the_runner_auto_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    captured: list[GameConfig] = []
+    config = await _captured_config(tmp_path, monkeypatch, ROSTER)
+    assert config.seat_names is None
 
-    async def capture_run_game(config: GameConfig, *args: Any, **kwargs: Any) -> Any:
-        captured.append(config)
-        raise RuntimeError("stop after config capture")
 
-    monkeypatch.setattr("padrino.showcase.run_game", capture_run_game)
+async def test_casual_mode_names_seats_by_model_and_numbers_duplicates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roster = ["cc/claude-haiku-5-5", *ROSTER[1:6], "cc/claude-haiku-5-5"]
+    config = await _captured_config(tmp_path, monkeypatch, roster, casual=True)
+    assert config.seat_names == {
+        "P01": "Claude Haiku 5.5 #1",
+        "P02": "GPT-6 Luna",  # a unique model stays unnumbered
+        "P03": "MiniMax M3",
+        "P04": "Claude Sonnet 5.5",
+        "P05": "Claude Opus 5.5",
+        "P06": "Grok 4.7",
+        "P07": "Claude Haiku 5.5 #2",
+    }
+
+
+def test_casual_flag_allows_duplicates_and_default_still_rejects_them(tmp_path: Path) -> None:
+    from padrino.showcase import _validate
+
+    roster = [*ROSTER[:-1], ROSTER[0]]
+    args = ("sqlite+aiosqlite:///x.db", "http://127.0.0.1:4000/v1", "env:K")
+    with pytest.raises(ShowcaseError, match="Duplicate models"):
+        _validate(roster, *args)
+    _validate(roster, *args, casual=True)
+
+
+async def test_casual_game_is_transparent_benchmark_game_is_anonymous(tmp_path: Path) -> None:
+    for casual, mode in ((False, "ANONYMOUS"), (True, "TRANSPARENT")):
+        db_url = f"sqlite+aiosqlite:///{tmp_path / f'mode-{casual}.db'}"
+        await _run_expecting_failure(db_url, casual)
+        engine = create_engine(db_url)
+        try:
+            async with create_session_factory(engine)() as session:
+                game = (await session.execute(select(Game))).scalar_one()
+                assert game.identity_mode == mode
+        finally:
+            await engine.dispose()
+
+
+async def _run_expecting_failure(db_url: str, casual: bool) -> None:
+    class Boom:
+        async def complete(self, observation: Observation) -> AdapterResult:
+            raise RuntimeError("stop")
+
     with pytest.raises(ShowcaseError):
         await run_showcase(
-            ROSTER,
-            db_url=f"sqlite+aiosqlite:///{tmp_path / 'bare.db'}",
-            seed=SEED,
-            adapter_factory=lambda _: _scripted_factory({}),
-            use_seat_names=False,
+            ROSTER, db_url=db_url, seed=SEED, adapter_factory=lambda _: Boom(), casual=casual
         )
-    assert captured[0].seat_names is None
 
 
 async def test_default_preflight_retries_transient_errors(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1311,6 +1311,7 @@ async def _run_one_human_game(
             ruleset_id=claimed.ruleset_id,
             rules_snapshot=claimed.rules_snapshot,
             rules_snapshot_hash=claimed.rules_snapshot_hash,
+            auto_seat_names=False,
         )
         # Human seats carry no agent_build_id in ``agent_builds``, so the
         # scientific rating write path still fails closed even when a ranked

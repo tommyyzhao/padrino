@@ -271,3 +271,14 @@ def v2_flip_game() -> GameRecord:
     day(3, alive, "P06", ["P01", "P02", "P03", "P07"])
     log.add("GameTerminated", "DAY_3_TRIAL_VOTE", winner="TOWN", reason="ALL_MAFIA_ELIMINATED")
     return _record(log, "mini7_v2", "TOWN", "ALL_MAFIA_ELIMINATED", 3)
+
+
+def named(record: GameRecord, names: dict[str, str]) -> GameRecord:
+    """Return ``record`` with ``names`` ({seat: name}) recorded in its RolesAssigned event."""
+    events = tuple(
+        e.model_copy(update={"payload": {**e.payload, "seat_names": names}})
+        if e.type == "RolesAssigned"
+        else e
+        for e in record.events
+    )
+    return record.model_copy(update={"events": events})

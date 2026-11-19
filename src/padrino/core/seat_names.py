@@ -3,7 +3,7 @@
 A game may carry ``seat_names`` (``{public_player_id: name}``), injected from
 outside and recorded in the hashed ``RolesAssigned`` payload. Engine ids stay
 ``P0N`` everywhere; names only change what a model sees and what it may type as
-an action target. The core never generates names.
+an action target. The core never generates names (see ``padrino.seat_naming``).
 """
 
 from __future__ import annotations
@@ -15,14 +15,14 @@ from typing import Any, Final
 from padrino.core.engine.actions import Action
 from padrino.core.engine.state import GameState
 
-NAME_MAX_CHARS: Final[int] = 24
+NAME_MAX_CHARS: Final[int] = 40
 _SEAT_ID_LIKE = re.compile(r"^P\d+$", re.IGNORECASE)
 
 
 def validate_seat_names(names: Mapping[str, str], seat_ids: Sequence[str]) -> dict[str, str]:
     """Return ``names`` as a plain dict, or raise ``ValueError``.
 
-    Every seat must be named (all-or-nothing), names are 1-24 printable
+    Every seat must be named (all-or-nothing), names are 1-40 printable
     characters with no quotes or line breaks, unique ignoring case, and never
     shaped like a seat id (so a target string is never ambiguous).
     """
@@ -46,8 +46,9 @@ def validate_seat_names(names: Mapping[str, str], seat_ids: Sequence[str]) -> di
 def resolve_seat_target(target: str | None, names: Mapping[str, str]) -> str | None:
     """Map an action target given as a seat id or a name to the seat id.
 
-    Ids win; names match ignoring case and surrounding space. Anything else is
-    returned unchanged so the normal illegal-target path rejects it.
+    Ids win; names match ignoring case and surrounding space, whole string, so
+    names with spaces, dots and ``#`` ("Claude Haiku 5.5 #2") resolve. Anything
+    else is returned unchanged so the normal illegal-target path rejects it.
     """
     if target is None or not names:
         return target

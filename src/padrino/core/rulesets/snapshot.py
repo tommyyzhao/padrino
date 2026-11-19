@@ -217,6 +217,9 @@ class GameRulesSnapshot(_FrozenModel):
     day_structure: Literal["PLURALITY", "NOMINATION_TRIAL"] = "PLURALITY"
     reveal_role_on_death: bool = False
     nomination_threshold: PositiveInt = 2
+    # Runner gives every seat a seeded first name when the caller supplies none.
+    # Default off and omitted from the canonical dict, like the fields above.
+    auto_seat_names: bool = False
 
     @field_validator("ruleset_id")
     @classmethod
@@ -377,6 +380,10 @@ class GameRulesSnapshot(_FrozenModel):
         return self.nomination_threshold
 
     @property
+    def AUTO_SEAT_NAMES(self) -> bool:
+        return self.auto_seat_names
+
+    @property
     def TEMPERATURE(self) -> float:
         return float(self.agent_response_policy.temperature)
 
@@ -465,6 +472,7 @@ def snapshot_from_ruleset(
         day_structure=getattr(ruleset, "DAY_STRUCTURE", "PLURALITY"),
         reveal_role_on_death=bool(getattr(ruleset, "REVEAL_ROLE_ON_DEATH", False)),
         nomination_threshold=getattr(ruleset, "NOMINATION_THRESHOLD", 2),
+        auto_seat_names=bool(getattr(ruleset, "AUTO_SEAT_NAMES", False)),
     )
 
 
@@ -518,6 +526,8 @@ def canonical_rules_dict(snapshot: GameRulesSnapshot) -> dict[str, object]:
         body["nomination_threshold"] = snapshot.nomination_threshold
     if snapshot.reveal_role_on_death:
         body["reveal_role_on_death"] = True
+    if snapshot.auto_seat_names:
+        body["auto_seat_names"] = True
     return body
 
 

@@ -23,8 +23,6 @@ from padrino.db.models import (
 )
 from padrino.db.repositories import games
 from padrino.ops.ingest import ingest
-from padrino.reporting.names import canonical_model_key
-from padrino.reporting.registry import assign_reporting_name
 
 
 def _event(game_id: Any, seq: int, kind: str, phase: str, payload: dict[str, Any]) -> GameEvent:
@@ -41,7 +39,7 @@ def _event(game_id: Any, seq: int, kind: str, phase: str, payload: dict[str, Any
 
 
 async def _batch(path: Path, slugs: list[str], seed: str) -> str:
-    """Batch DB like a showcase run: gateway models, seats, a reporting name per model."""
+    """Batch DB like a showcase run: gateway models and seats."""
     url = f"sqlite+aiosqlite:///{path}"
     await asyncio.to_thread(_run_migrations, url)
     engine = create_engine(url)
@@ -108,8 +106,6 @@ async def _batch(path: Path, slugs: list[str], seed: str) -> str:
                 )
             )
             session.add(_event(game.id, 2, "GameTerminated", "END", {"winner": "TOWN"}))
-        for slug in slugs:
-            await assign_reporting_name(engine, canonical_model_key("gateway", slug))
     finally:
         await engine.dispose()
     return url
@@ -125,7 +121,7 @@ async def _scalars(url: str, sql: str) -> list[Any]:
 
 
 async def test_two_batches_ingest_then_reingest_is_idempotent(tmp_path: Path) -> None:
-    # Both batches name the same model; each batch DB minted its own reporting_names row ids.
+    # Both batches play the same model under their own model_configs rows.
     one = await _batch(tmp_path / "b1.db", ["cc/claude-haiku-5-5", "cx/gpt-6-luna"], "s1")
     two = await _batch(tmp_path / "b2.db", ["cc/claude-haiku-5-5", "gemini/gemini-3.8-flash"], "s2")
     dst = f"sqlite+aiosqlite:///{tmp_path / 'central.db'}"
@@ -135,13 +131,12 @@ async def test_two_batches_ingest_then_reingest_is_idempotent(tmp_path: Path) ->
     again = [*await ingest(one, dst), *await ingest(two, dst)]
 
     assert all(c.inserted == 0 for c in again)
-    names = await _scalars(dst, "SELECT canonical_key, reporting_name FROM reporting_names")
-    assert sorted(k for k, _ in names) == [
+    keys = await _scalars(dst, "SELECT DISTINCT model_key FROM match_performances")
+    assert sorted(k for (k,) in keys) == [
         "anthropic/claude-haiku-5-5",
         "google/gemini-3.8-flash",
         "openai/gpt-6-luna",
     ]
-    assert len({n for _, n in names}) == 3
     assert (await _scalars(dst, "SELECT count(*) FROM games"))[0][0] == 2
 
 
@@ -177,7 +172,7 @@ async def test_view_derives_survival_death_phase_and_names_every_lab(tmp_path: P
 
     rows = await _scalars(
         dst,
-        "SELECT public_player_id, model_key, reporting_name, survived, death_phase"
+        "SELECT public_player_id, model_key, survived, death_phase"
         " FROM match_performances ORDER BY public_player_id",
     )
     assert [r.model_key for r in rows] == [
@@ -188,5 +183,4 @@ async def test_view_derives_survival_death_phase_and_names_every_lab(tmp_path: P
         "anthropic/claude-x",
         "anthropic/claude-haiku-5-5",
     ]
-    assert all(r.reporting_name for r in rows)
     assert [(r.survived, r.death_phase) for r in rows] == [(0, "DAY_2_VOTE")] + [(1, None)] * 5

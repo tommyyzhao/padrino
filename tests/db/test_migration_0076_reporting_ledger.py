@@ -1,4 +1,4 @@
-"""Reporting-name ledger migration: mirror table, run metadata, match_performances view."""
+"""Reporting ledger migration: model key, run metadata, match_performances view."""
 
 from __future__ import annotations
 
@@ -65,18 +65,18 @@ def test_0076_adds_ledger_metadata_and_view_and_round_trips(sqlite_db: Path) -> 
     assert script.get_revision("0076").down_revision == "0075"
 
     command.upgrade(config, "0075")
-    assert "reporting_names" not in _tables_and_views(sqlite_db)
+    assert "match_performances" not in _tables_and_views(sqlite_db)
     assert GAME_COLUMNS.isdisjoint(_columns(sqlite_db, "games"))
     assert SEAT_COLUMNS.isdisjoint(_columns(sqlite_db, "game_seats"))
 
     command.upgrade(config, "0076")
-    assert "reporting_names" in _tables_and_views(sqlite_db)
+    assert "reporting_names" not in _tables_and_views(sqlite_db)
+    assert "reporting_name" not in _columns(sqlite_db, "match_performances")
     assert "match_performances" in _tables_and_views(sqlite_db)
     assert GAME_COLUMNS.issubset(_columns(sqlite_db, "games"))
     assert SEAT_COLUMNS.issubset(_columns(sqlite_db, "game_seats"))
 
     command.downgrade(config, "0075")
-    assert "reporting_names" not in _tables_and_views(sqlite_db)
     assert "match_performances" not in _tables_and_views(sqlite_db)
     assert GAME_COLUMNS.isdisjoint(_columns(sqlite_db, "games"))
     assert SEAT_COLUMNS.isdisjoint(_columns(sqlite_db, "game_seats"))

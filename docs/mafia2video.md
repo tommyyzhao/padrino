@@ -56,9 +56,10 @@ re-cut a film without calling the director again.
 - **Roles.** The viewer sees every role and faction from the cold open. `BoardState.revealed`
   is what the *table* knows: empty under `mini7_v1`, growing on each death under `mini7_v2`
   (`rules.reveals_roles`). v2 days are nomination, defence (`channel: "defense"`) and trial beats.
-- **Names.** Each model keeps one persistent reporting name (identity ledger, else the
-  `reporting_names` map in `models.yaml`). Voices say the name, never `P04`; on-screen text stays
-  verbatim.
+- **Names.** A seat's name is the in-game name the game recorded (`RolesAssigned.seat_names`:
+  a seeded first name in benchmark games, the model name in casual ones); an unnamed game shows
+  the pretty model name (`padrino.model_names`). Voices say the name, never `P04`; on-screen
+  text stays verbatim.
 - **Narration is fact-checked, and the check fails closed.** A missing or malformed checker reply
   raises `FactCheckError` (two tries), and the check runs on every attempt, the last included.
   With no checker the pipeline logs a warning.

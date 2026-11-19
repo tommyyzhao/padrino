@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from padrino.mafia2video.cast import build_cast, pretty_name
+from padrino.mafia2video.cast import build_cast
 from padrino.mafia2video.director import locate
 from padrino.mafia2video.plan import PlanConfig, build_plan
 from padrino.mafia2video.schema import GameMeta, NightBeat, OutroBeat, RevealBeat
 from padrino.mafia2video.skeleton import build_skeleton
 from padrino.mafia2video.source import EventRecord, GameRecord, SeatRecord, Thought
 from padrino.mafia2video.timeline import layout, plan_clips, speakable
+from padrino.model_names import pretty_model_name
 
 SLUGS = ["cc/claude-sonnet-5-5", "cx/gpt-6-luna", "gcli/grok-4.7", "cc/claude-sonnet-5-5"]
 ROLES = [("DOCTOR", "TOWN"), ("VILLAGER", "TOWN"), ("MAFIA_GOON", "MAFIA"), ("DETECTIVE", "TOWN")]
@@ -116,7 +117,7 @@ def test_cast_names_voices_and_fates() -> None:
     ]
     assert cast[0].voice != cast[3].voice  # same model twice gets a spare voice
     assert cast[1].fate is not None and cast[1].fate.day == 1 and cast[0].fate is None
-    assert pretty_name("x/foo-bar-2-1", {}) == "Foo Bar 2.1"
+    assert pretty_model_name("x/foo-bar-2-1") == "Foo Bar 2.1"
 
 
 def test_skeleton_facts_come_from_the_log() -> None:

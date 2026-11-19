@@ -129,6 +129,7 @@ from padrino.ratings.solo_rate_service import (
     update_solo_rate_ratings_for_game,
 )
 from padrino.runner.tick import TickResponses, run_tick
+from padrino.seat_naming import random_seat_names
 from padrino.settings import Settings, get_settings
 
 _logger = structlog.get_logger("padrino.runner")
@@ -252,10 +253,14 @@ class GameConfig(BaseModel):
     rules_snapshot: GameRulesSnapshot | None = None
     rules_snapshot_hash: str | None = None
     timeout_s: float = float(mini7_v1.LLM_TIMEOUT_SECONDS)
-    # Opt-in in-game display names ({public_player_id: name}), injected by the
-    # caller; validated at game start and recorded in the RolesAssigned payload.
-    # None keeps prompts and the event log byte-identical to a nameless game.
+    # In-game display names ({public_player_id: name}), injected by the caller
+    # (casual games only); validated at game start and recorded in the RolesAssigned
+    # payload. None: a ruleset with AUTO_SEAT_NAMES gets seeded first names, any other
+    # keeps prompts and the event log byte-identical to a nameless game.
     seat_names: dict[str, str] | None = None
+    # False opts a game out of AUTO_SEAT_NAMES. The human lane sets it: its action intake
+    # and play surface address seats by engine id and do not resolve names yet.
+    auto_seat_names: bool = True
 
 
 TickRunner = Callable[
@@ -1552,6 +1557,9 @@ async def drive_game_loop(
     ``tick_runner`` defaults to the benchmark tick barrier. The human lane uses
     the same deterministic game loop but supplies a human-aware tick wrapper.
     """
+    if ranked and config.seat_names is not None:
+        # Hard rule 3: ranked names are always generated and never carry model identity.
+        raise ValueError("ranked games take no caller-supplied seat_names")
     ruleset = _ruleset_for_config(config)
     reveal_role_on_death = bool(getattr(ruleset, "REVEAL_ROLE_ON_DEATH", False))
     nomination_threshold = int(getattr(ruleset, "NOMINATION_THRESHOLD", 2))
@@ -1645,10 +1653,16 @@ async def drive_game_loop(
                 for s in seats
             ],
         }
-        if config.seat_names is not None:
-            roles_payload["seat_names"] = validate_seat_names(
-                config.seat_names, [s.public_player_id for s in seats]
-            )
+        seat_ids = [s.public_player_id for s in seats]
+        seat_names = config.seat_names
+        if (
+            seat_names is None
+            and config.auto_seat_names
+            and getattr(ruleset, "AUTO_SEAT_NAMES", False)
+        ):
+            seat_names = random_seat_names(config.game_seed, seat_ids)
+        if seat_names is not None:
+            roles_payload["seat_names"] = validate_seat_names(seat_names, seat_ids)
         state = await emit_and_persist(
             {
                 "event_type": "RolesAssigned",

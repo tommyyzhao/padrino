@@ -42,21 +42,19 @@ from padrino.mafia2video.timeline import estimate_durations, layout, plan_clips,
 from padrino.mafia2video.validate import narration_seconds, validate_script
 from tests.mafia2video import games
 
-NAMES = {
-    "cc/claude-sonnet-5-5": "Fulcrum",
-    "cc/claude-haiku-5-5": "Firefly",
-    "cc/claude-opus-5-5": "Monolith",
-    "minimax/MiniMax-M3.1-Flash": "Scramble",
-    "muse/muse-spark-1.3-contributor": "Bulldog",
-    "gcli/grok-4.7": "Maverick",
-    "cx/gpt-6-luna": "Envoy",
-}
+NAMES = dict(
+    zip(
+        games.SEATS,
+        ["Kelly", "Robin", "Kai", "Harper", "Mackenzie", "Bailey", "Oakley"],
+        strict=True,
+    )
+)
 RECORDS = {"mafia_win": games.mafia_win, "day1_mafia_lynch": games.day1_mafia_lynch}
 
 
 def _plan(name: str, **cfg: Any) -> tuple[Script, GameRecord]:
     rec = RECORDS[name]()
-    cast = build_cast(rec, reporting_names=NAMES)
+    cast = build_cast(games.named(rec, NAMES))
     return build_plan(rec, cast, PlanConfig(**cfg)), rec
 
 
@@ -198,20 +196,20 @@ def test_cold_open_never_spoils() -> None:
     assert first.kind in ("title", "line")
 
 
-def test_reporting_names_speak_but_screen_text_stays_verbatim() -> None:
+def test_seat_names_speak_but_screen_text_stays_verbatim() -> None:
     script, _ = _plan("mafia_win")
     specs = plan_clips(script, narrator_voice="Charon", narrator_style="noir")
     assert not any(re.search(r"\bP0\d\b", s.text) for s in specs)
     line = next(b for b in script.beats if isinstance(b, LineBeat) and "P0" in b.text)
     assert "P0" in line.text  # on-screen text keeps the log's ids
     names = {c.seat: c.name for c in script.cast}
-    assert speakable("P04 voted P06 on R2", names) == "Scramble voted Maverick on round 2"
-    assert script.cast[0].name == "Fulcrum"
+    assert speakable("P04 voted P06 on R2", names) == "Harper voted Bailey on round 2"
+    assert script.cast[0].name == "Kelly"
 
 
 def test_timeline_marks_votes_with_direction_and_abstains_and_revealed_set() -> None:
     rec = games.mafia_win("mini7_v2")
-    cast = build_cast(rec, reporting_names=NAMES)
+    cast = build_cast(games.named(rec, NAMES))
     script = build_plan(rec, cast, PlanConfig(max_thoughts=4))
     specs = plan_clips(script, narrator_voice="Charon", narrator_style="noir")
     tl = layout(script, specs, estimate_durations(specs))
@@ -231,7 +229,7 @@ def test_timeline_marks_votes_with_direction_and_abstains_and_revealed_set() -> 
 
 
 def _lay(rec: GameRecord) -> tuple[Script, list[ClipSpec], dict[str, float]]:
-    cast = build_cast(rec, reporting_names=NAMES)
+    cast = build_cast(games.named(rec, NAMES))
     script = build_plan(rec, cast, PlanConfig(max_thoughts=4))
     specs = plan_clips(script, narrator_voice="Charon", narrator_style="noir")
     return script, specs, estimate_durations(specs)
@@ -334,7 +332,7 @@ def test_factcheck_malformed_or_missing_reply_is_never_a_pass() -> None:
 
 def test_direct_rejects_script_when_checker_is_unusable_and_runs_it_on_the_last_attempt() -> None:
     rec = games.mafia_win()
-    cast = build_cast(rec, reporting_names=NAMES)
+    cast = build_cast(games.named(rec, NAMES))
     base = build_plan(rec, cast, PlanConfig(max_thoughts=22, min_thoughts=5))
     nar = {b.id: list(b.narration) for b in base.beats if b.narration}
     reply = json.dumps({"title": "Test Noir", "subtitle": "s", "narration": nar})
@@ -429,7 +427,7 @@ def test_reveal_beat_says_whether_the_table_learned_the_role() -> None:
 
 def test_v2_flip_nomination_trial_game() -> None:
     rec = games.v2_flip_game()
-    cast = build_cast(rec, reporting_names=NAMES)
+    cast = build_cast(games.named(rec, NAMES))
     script = build_plan(rec, cast, PlanConfig(max_thoughts=10, min_thoughts=5))
     assert validate_script(script, rec, min_thoughts=5) == []
     kinds = [b.kind for b in script.beats]
@@ -459,16 +457,11 @@ def test_v2_flip_nomination_trial_game() -> None:
     Timeline.model_validate_json(tl.model_dump_json())
 
 
-def test_reporting_names_come_from_the_ledger_or_models_yaml() -> None:
-    from padrino.mafia2video.names import reporting_names_for
-
+def test_cast_names_come_from_the_recorded_seat_names() -> None:
     rec = games.mafia_win()
-    got = reporting_names_for(rec, {"reporting_names": {"grok-4.7": "Local Name"}})
-    assert set(got) <= set(games.SLUGS) and all(v for v in got.values())
-    assert len(set(got.values())) == len(got)  # one persistent name per model
-    cast = build_cast(rec, reporting_names=got)
-    assert [c.name for c in cast if c.model_slug in got] == [
-        got[c.model_slug] for c in cast if c.model_slug in got
-    ]
-    bare = build_cast(rec)  # no ledger entry: shown by model name
-    assert all(c.name == "" for c in bare)
+    cast = build_cast(games.named(rec, NAMES))
+    assert [c.name for c in cast] == list(NAMES.values())
+    # An unnamed game, or a casual name equal to the model name, shows the model name alone.
+    assert all(c.name == "" for c in build_cast(rec))
+    casual = {c.seat: c.model_name for c in cast}
+    assert all(c.name == "" for c in build_cast(games.named(rec, casual)))

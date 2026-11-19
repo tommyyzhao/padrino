@@ -45,7 +45,7 @@ class CastMember(_M):
     seat_index: int
     model_slug: str
     model_name: str
-    name: str = ""  # persistent reporting name; "" = none assigned, show model_name alone
+    name: str = ""  # recorded in-game seat name; "" = none, show model_name alone
     lab: str
     logo: str  # file name under mafia2video/assets/logos/
     color: str  # brand hex, e.g. "#D97757"
