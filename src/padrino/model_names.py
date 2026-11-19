@@ -43,6 +43,7 @@ DISPLAY_NAMES: Mapping[str, str] = {
     "muse-ember-1.0": "Muse Ember 1.0",
     "grok-4.7": "Grok 4.7",
     "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
+    "glm-5.3-flash": "GLM 5.3 Flash",
 }
 
 

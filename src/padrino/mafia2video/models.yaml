@@ -18,6 +18,7 @@ labs:
   mistral: {name: Mistral, logo: mistral-color.svg, color: "#FA520F"}
   deepseek: {name: DeepSeek, logo: deepseek-color.svg, color: "#4D6BFE"}
   qwen: {name: Alibaba, logo: qwen-color.svg, color: "#615CED"}
+  zhipu: {name: Zhipu, logo: zhipu-color.svg, color: "#3859FF"}
 
 models:
   - {match: claude-opus, lab: anthropic, voice: Gacrux, style: "grave, deliberate, the patient elder of the table"}
@@ -32,6 +33,7 @@ models:
   - {match: muse, lab: meta, voice: Aoede, style: "breezy, friendly, easygoing"}
   - {match: gemini, lab: google, voice: Zephyr, style: "bright, quick-witted"}
   - {match: mistral, lab: mistral, voice: Orus, style: "firm, continental"}
+  - {match: glm, lab: zhipu, voice: Laomedeia, style: "upbeat, quick, a fast talker who fills every silence"}
   - {match: deepseek-v4.1-flash, lab: deepseek, voice: Alnilam, style: "dry, precise, a bookkeeper who has seen everything and is not impressed"}
   - {match: deepseek, lab: deepseek, voice: Iapetus, style: "clear, methodical"}
   - {match: qwen, lab: qwen, voice: Achird, style: "friendly, earnest"}
