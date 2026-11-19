@@ -29,6 +29,7 @@ from padrino.db.game_status import GAME_STATUS_RUNNING
 from padrino.db.models import AgentBuild, LlmCall, ModelConfig, ModelProvider, PromptVersion
 from padrino.db.repositories import games as games_repo
 from padrino.economics.human_cost_governance import PRICE_BASIS_DEFAULT_ESTIMATE
+from padrino.failure_attribution import attribute_failure
 from padrino.gauntlets.heterogeneous import build_heterogeneous_adapter
 from padrino.gauntlets.tournament import project_agent_build
 from padrino.llm.adapter import AgentBuild as RuntimeBuild
@@ -50,7 +51,8 @@ from padrino.settings import Settings
 DEFAULT_DB_URL = "sqlite+aiosqlite:///./padrino-showcase.db"
 DEFAULT_BASE_URL = "http://127.0.0.1:4000/v1"
 DEFAULT_KEY_REF = "env:PADRINO_GATEWAY_API_KEY"
-ADAPTER_VERSION = "showcase-v4"
+ADAPTER_VERSION = "showcase-v5"
+DEFAULT_RULESET_ID = "mini7_v1"
 DEFAULT_LANGUAGE = "English"
 # Reasoning models spend output tokens thinking; 4096 left MiniMax-M3 with no answer.
 DEFAULT_MAX_TOKENS = 16384
@@ -64,7 +66,15 @@ Preflight = Callable[[str], Awaitable[None]]
 
 
 class ShowcaseError(RuntimeError):
-    """Safe operator-facing failure; never contains provider exception text."""
+    """Safe operator-facing failure; never contains provider exception text.
+
+    ``failure_class`` is the attribution of a failed game (``model`` / ``infrastructure`` /
+    ``unknown``); None when no game was created.
+    """
+
+    def __init__(self, message: str, failure_class: str | None = None) -> None:
+        super().__init__(message)
+        self.failure_class = failure_class
 
 
 class ShowcaseSummary(TypedDict):
@@ -80,11 +90,17 @@ class ShowcaseSummary(TypedDict):
 
 
 def _validate(
-    models: Sequence[str], db_url: str, base_url: str, key_ref: str, *, casual: bool = False
+    models: Sequence[str],
+    db_url: str,
+    base_url: str,
+    key_ref: str,
+    *,
+    casual: bool = False,
+    ruleset_id: str = DEFAULT_RULESET_ID,
 ) -> None:
-    ruleset = get_ruleset("mini7_v1")
+    ruleset = _ruleset(ruleset_id)
     if len(models) != ruleset.PLAYER_COUNT:
-        raise ShowcaseError(f"mini7_v1 requires exactly {ruleset.PLAYER_COUNT} model slugs")
+        raise ShowcaseError(f"{ruleset_id} requires exactly {ruleset.PLAYER_COUNT} model slugs")
     if any(not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./:-]+", slug) for slug in models):
         raise ShowcaseError(
             "Models must be provider/model slugs, without whitespace or credentials"
@@ -126,6 +142,16 @@ def _validate(
         )
 
 
+def _ruleset(ruleset_id: str) -> Ruleset:
+    """The registered ruleset a showcase game runs; an unknown or promptless id fails early."""
+    try:
+        ruleset = get_ruleset(ruleset_id)
+        canonical_prompts_by_role(ruleset_id)
+    except (ValueError, LookupError):
+        raise ShowcaseError(f"unknown showcase ruleset {ruleset_id!r}") from None
+    return ruleset
+
+
 def _language_instruction(language: str) -> str:
     return (
         f"\n\nShowcase language rule: write every public_message and private_message "
@@ -133,9 +159,11 @@ def _language_instruction(language: str) -> str:
     )
 
 
-def _showcase_prompts(language: str | None) -> Mapping[Role, str]:
+def _showcase_prompts(
+    language: str | None, ruleset_id: str = DEFAULT_RULESET_ID
+) -> Mapping[Role, str]:
     """Canonical prompts plus an optional showcase-only language rule (hashes untouched)."""
-    prompts = canonical_prompts_by_role("mini7_v1")
+    prompts = canonical_prompts_by_role(ruleset_id)
     if language is None:
         return prompts
     suffix = _language_instruction(language)
@@ -145,9 +173,9 @@ def _showcase_prompts(language: str | None) -> Mapping[Role, str]:
 _PARAM_REJECTED = "param_rejected:"
 
 
-def _sampling_params() -> dict[str, float | int]:
+def _sampling_params(ruleset_id: str = DEFAULT_RULESET_ID) -> dict[str, float | int]:
     """The inference params a showcase game sends; preflight sends the same ones."""
-    ruleset = get_ruleset("mini7_v1")
+    ruleset = get_ruleset(ruleset_id)
     return {
         "max_tokens": DEFAULT_MAX_TOKENS,
         "temperature": ruleset.TEMPERATURE,
@@ -155,7 +183,14 @@ def _sampling_params() -> dict[str, float | int]:
     }
 
 
-async def _preflight_call(slug: str, *, base_url: str, api_key: str, timeout_s: float) -> None:
+async def _preflight_call(
+    slug: str,
+    *,
+    base_url: str,
+    api_key: str,
+    timeout_s: float,
+    ruleset_id: str = DEFAULT_RULESET_ID,
+) -> None:
     """One bounded call on the same litellm/gateway route games use; any answer is success.
 
     Reasoning models think before output, so max_tokens matches the game build and
@@ -172,7 +207,7 @@ async def _preflight_call(slug: str, *, base_url: str, api_key: str, timeout_s: 
                         {"role": "system", "content": "You are a connectivity check."},
                         {"role": "user", "content": PREFLIGHT_PROMPT},
                     ],
-                    **_sampling_params(),
+                    **_sampling_params(ruleset_id),
                     timeout=timeout_s,
                     max_retries=0,
                     api_base=base_url,
@@ -226,6 +261,7 @@ async def _seed_builds(
     key_ref: str,
     adapter_version: str = ADAPTER_VERSION,
     canonical_keys: Mapping[str, str] | None = None,
+    ruleset_id: str = DEFAULT_RULESET_ID,
 ) -> dict[str, uuid.UUID]:
     provider = (
         await session.execute(
@@ -243,7 +279,7 @@ async def _seed_builds(
         provider.base_url = base_url
         provider.auth_secret_ref = key_ref
     prompt: PromptVersion | None = None
-    for template in iter_canonical_prompts("mini7_v1"):
+    for template in iter_canonical_prompts(ruleset_id):
         row = (
             await session.execute(
                 select(PromptVersion).where(PromptVersion.prompt_hash == template.prompt_hash)
@@ -278,7 +314,7 @@ async def _seed_builds(
             )
         ).scalar_one_or_none()
         if model is None:
-            ruleset = get_ruleset("mini7_v1")
+            ruleset = get_ruleset(ruleset_id)
             model = ModelConfig(
                 provider_id=provider.id,
                 model_name=slug,
@@ -409,17 +445,19 @@ def run_metadata(base_url: str) -> dict[str, Any]:
     }
 
 
-def load_batch_game(plan_path: Path, game_index: int) -> tuple[list[str], str]:
-    """Return ``(seat slugs, seed)`` for one game in a ``build_batch_plan`` JSON file."""
+def load_batch_game(plan_path: Path, game_index: int) -> tuple[list[str], str, str]:
+    """Return ``(seat slugs, seed, ruleset id)`` for one game in a ``build_batch_plan`` file."""
     try:
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
         game = plan["games"][game_index]
         seats, seed = list(game["seats"]), str(game["seed"])
     except (OSError, ValueError, KeyError, IndexError, TypeError):
         raise ShowcaseError(f"--plan has no usable game at index {game_index}") from None
-    if plan.get("ruleset_id") != "mini7_v1":
-        raise ShowcaseError("showcase runs mini7_v1 only; plan ruleset is not mini7_v1")
-    return seats, seed
+    ruleset_id = plan.get("ruleset_id")
+    if not isinstance(ruleset_id, str):
+        raise ShowcaseError("--plan has no ruleset_id")
+    _ruleset(ruleset_id)
+    return seats, seed, ruleset_id
 
 
 def _seat_slug(models: Sequence[str], seat: str | None) -> str | None:
@@ -457,6 +495,7 @@ async def run_showcase(
     language: str | None = DEFAULT_LANGUAGE,
     preflight: Preflight | None = None,
     casual: bool = False,
+    ruleset_id: str = DEFAULT_RULESET_ID,
 ) -> ShowcaseSummary:
     """Preflight models, seed idempotently, publish before inference, persist one game.
 
@@ -467,7 +506,7 @@ async def run_showcase(
     (the runner auto-names v2 games; v1 keeps bare ``P0N`` ids). ``casual`` allows duplicate
     models, shows every seat its model name (copies numbered) and marks the game TRANSPARENT.
     """
-    _validate(models, db_url, base_url, key_ref, casual=casual)
+    _validate(models, db_url, base_url, key_ref, casual=casual, ruleset_id=ruleset_id)
     if language is not None and not re.fullmatch(r"[A-Za-z][A-Za-z -]{0,31}", language):
         raise ShowcaseError("--language must be a plain language name such as English")
     settings = Settings()
@@ -479,7 +518,13 @@ async def run_showcase(
         timeout_s = float(settings.padrino_llm_timeout_seconds)
 
         async def preflight(slug: str) -> None:
-            await _preflight_call(slug, base_url=base_url, api_key=api_key, timeout_s=timeout_s)
+            await _preflight_call(
+                slug,
+                base_url=base_url,
+                api_key=api_key,
+                timeout_s=timeout_s,
+                ruleset_id=ruleset_id,
+            )
 
     keys = _canonical_keys(models)
     if preflight is not None:
@@ -504,9 +549,10 @@ async def run_showcase(
                 key_ref=key_ref,
                 adapter_version=adapter_version,
                 canonical_keys=keys,
+                ruleset_id=ruleset_id,
             )
             game = await games_repo.create(
-                session, ruleset_id="mini7_v1", game_seed=game_seed, status=GAME_STATUS_RUNNING
+                session, ruleset_id=ruleset_id, game_seed=game_seed, status=GAME_STATUS_RUNNING
             )
             game_id = game.id
             game.identity_mode = (
@@ -531,7 +577,7 @@ async def run_showcase(
             else build_heterogeneous_adapter(
                 assignments,
                 settings=settings,
-                system_prompts_by_role=_showcase_prompts(language),
+                system_prompts_by_role=_showcase_prompts(language, ruleset_id),
                 extra_headers=GATEWAY_HEADERS,
             )
         )
@@ -541,7 +587,7 @@ async def run_showcase(
             GameConfig(
                 game_id=str(game_id),
                 game_seed=game_seed,
-                ruleset_id="mini7_v1",
+                ruleset_id=ruleset_id,
                 timeout_s=float(settings.padrino_llm_timeout_seconds),
                 seat_names=seat_names,
             ),
@@ -603,6 +649,7 @@ async def run_showcase(
             detail, error_kind = f"seat {unresponsive} stopped responding", "seat_unresponsive"
         else:
             detail, error_kind = "Showcase execution failed", "showcase_failed"
+        failure_class: str | None = None
         if game_id is not None:
             async with session_factory() as session, session.begin():
                 failed_game = await games_repo.mark_failed(
@@ -615,6 +662,15 @@ async def run_showcase(
                 if failed_game is not None:
                     failed_game.is_broadcastable = False
                     await mark_hidden(session, game_id)
-        raise ShowcaseError(f"{detail}; committed events retained in the local database") from None
+                    attribution = await attribute_failure(
+                        session, game_id, error_kind=rejected or error_kind, seat=unresponsive
+                    )
+                    failed_game.failure_class = attribution.failure_class
+                    failed_game.failure_seat = attribution.failure_seat
+                    failed_game.failure_detail = attribution.detail
+                    failure_class = attribution.failure_class
+        raise ShowcaseError(
+            f"{detail}; committed events retained in the local database", failure_class
+        ) from None
     finally:
         await engine.dispose()

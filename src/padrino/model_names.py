@@ -22,6 +22,18 @@ _ROUTING_LABS = {
     "qwen": "qwen",
 }
 
+# ``clinepass/cline-pass/<model>`` is one routing prefix for many labs; the model id's own
+# prefix names the lab. Same rule as above: an unmatched model id fails, a lab is never guessed.
+_CLINEPASS_MODEL_LABS = (
+    ("deepseek-", "deepseek"),
+    ("glm-", "zhipu"),
+    ("kimi-", "moonshot"),
+    ("qwen", "qwen"),
+    ("minimax-", "minimax"),
+    ("muse-", "meta"),
+)
+_CLINEPASS_PREFIX = "cline-pass/"
+
 # Display names the slug prettifier would get wrong, keyed by the model id after the last "/".
 DISPLAY_NAMES: Mapping[str, str] = {
     "gpt-6-luna": "GPT-6 Luna",
@@ -30,6 +42,7 @@ DISPLAY_NAMES: Mapping[str, str] = {
     "muse-spark-1.3-contributor": "Muse Spark 1.3",
     "muse-ember-1.0": "Muse Ember 1.0",
     "grok-4.7": "Grok 4.7",
+    "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
 }
 
 
@@ -44,6 +57,17 @@ def canonical_model_key(provider: str, model_name: str) -> str:
         if not slash or not rest:
             raise ValueError(f"no lab mapping for {provider!r}/{model_name!r}; need <lab>/<model>")
         return f"{passthrough_lab}/{rest}".lower()
+    if routing == "clinepass":
+        lowered = model_id.lower()
+        inner = lowered.removeprefix(_CLINEPASS_PREFIX)
+        clinepass_lab = next(
+            (lab for pre, lab in _CLINEPASS_MODEL_LABS if inner.startswith(pre)), None
+        )
+        if not lowered.startswith(_CLINEPASS_PREFIX) or clinepass_lab is None:
+            raise ValueError(
+                f"no lab mapping for {provider!r}/{model_name!r}; need cline-pass/<known model>"
+            )
+        return f"{clinepass_lab}/{inner}"
     lab = _ROUTING_LABS.get(routing)
     if lab is None:
         raise ValueError(f"no lab mapping for {provider!r}/{model_name!r}; add its routing prefix")

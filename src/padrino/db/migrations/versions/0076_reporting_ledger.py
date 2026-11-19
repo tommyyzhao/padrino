@@ -1,4 +1,4 @@
-"""Reporting ledger: model key, run metadata, match_performances view.
+"""Reporting ledger: model key, run metadata, call facts, failure class, match_performances view.
 
 Revision ID: 0076
 Revises: 0075
@@ -55,6 +55,8 @@ SELECT
     NOT EXISTS (SELECT 1 {eliminated}) AS survived,
     (SELECT e.phase {eliminated} ORDER BY e.sequence LIMIT 1) AS death_phase,
     g.valid_for_stats AS valid_for_stats,
+    g.failure_class AS failure_class,
+    COALESCE(g.failure_seat = s.public_player_id, FALSE) AS is_failure_seat,
     CASE
         WHEN g.status = 'FAILED' AND g.last_error_kind = 'provider_no_contest' THEN 'no_contest'
         WHEN g.status = 'FAILED' THEN 'failed'
@@ -86,6 +88,20 @@ def upgrade() -> None:
     )
     op.add_column("games", sa.Column("valid_for_stats_reason", sa.String(), nullable=True))
 
+    # Failure attribution: model-caused failures count against the model, infrastructure ones
+    # do not. ``failure_seat`` names the responsible seat (never a model) when one is known.
+    op.add_column("games", sa.Column("failure_class", sa.String(), nullable=True))
+    op.add_column("games", sa.Column("failure_seat", sa.String(), nullable=True))
+    op.add_column("games", sa.Column("failure_detail", sa.String(), nullable=True))
+
+    # Per-call facts that cannot be rebuilt after the run.
+    op.add_column("llm_calls", sa.Column("served_model", sa.String(), nullable=True))
+    op.add_column("llm_calls", sa.Column("reasoning_tokens", sa.Integer(), nullable=True))
+    op.add_column("llm_calls", sa.Column("cached_tokens", sa.Integer(), nullable=True))
+    op.add_column("llm_calls", sa.Column("finish_reason", sa.String(), nullable=True))
+    op.add_column("llm_calls", sa.Column("attempt_index", sa.Integer(), nullable=True))
+    op.add_column("llm_calls", sa.Column("request_sha256", sa.String(), nullable=True))
+
     op.add_column("game_seats", sa.Column("params_sent", sa.JSON(), nullable=True))
     op.add_column("game_seats", sa.Column("reasoning_effort", sa.String(), nullable=True))
     op.add_column("game_seats", sa.Column("served_model", sa.String(), nullable=True))
@@ -100,6 +116,17 @@ def downgrade() -> None:
     op.drop_column("game_seats", "served_model")
     op.drop_column("game_seats", "reasoning_effort")
     op.drop_column("game_seats", "params_sent")
+
+    op.drop_column("llm_calls", "request_sha256")
+    op.drop_column("llm_calls", "attempt_index")
+    op.drop_column("llm_calls", "finish_reason")
+    op.drop_column("llm_calls", "cached_tokens")
+    op.drop_column("llm_calls", "reasoning_tokens")
+    op.drop_column("llm_calls", "served_model")
+
+    op.drop_column("games", "failure_detail")
+    op.drop_column("games", "failure_seat")
+    op.drop_column("games", "failure_class")
 
     op.drop_column("model_configs", "canonical_key")
 

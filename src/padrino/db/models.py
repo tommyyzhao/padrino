@@ -462,6 +462,11 @@ class Game(Base):
         Boolean, nullable=False, default=True, server_default="true"
     )
     valid_for_stats_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Migration 0076: failure attribution (``model`` counts against the seat's model,
+    # ``infrastructure`` does not) and the responsible seat id, when known.
+    failure_class: Mapped[str | None] = mapped_column(String, nullable=True)
+    failure_seat: Mapped[str | None] = mapped_column(String, nullable=True)
+    failure_detail: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 class GameSeat(Base):
@@ -581,6 +586,13 @@ class LlmCall(Base):
     price_basis: Mapped[str | None] = mapped_column(String, nullable=True)
     price_table_version: Mapped[str | None] = mapped_column(String, nullable=True)
     provider_response_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Migration 0076: call facts that cannot be rebuilt after the run.
+    served_model: Mapped[str | None] = mapped_column(String, nullable=True)
+    reasoning_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cached_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    finish_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    attempt_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    request_sha256: Mapped[str | None] = mapped_column(String, nullable=True)
     # Who funds this inference (US-151). 'PLATFORM' is the byte-identical default
     # (human play is platform-absorbed in v1); BYOK_OWNER / SPONSOR_POOL are
     # designed-now-dormant so the cost-tracking row is forward-compatible.

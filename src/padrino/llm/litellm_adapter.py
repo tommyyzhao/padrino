@@ -24,9 +24,11 @@ Impure module: lives in the ``llm`` layer and is never imported by pure-core.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import itertools
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -34,6 +36,7 @@ import litellm
 import structlog
 from litellm.exceptions import Timeout as LiteLlmTimeout
 
+from padrino.clock import canonical_json
 from padrino.core.agents.contract import (
     AgentResponse,
     ResponseError,
@@ -78,6 +81,10 @@ _MAX_START_FRACTION: Final[float] = 0.25
 # Inference params the adapter owns; a build may not override them.
 _RESERVED_PARAMS: Final[frozenset[str]] = frozenset(
     {"model", "messages", "timeout", "num_retries", "max_retries"}
+)
+# Request kwargs that are transport or credentials, not the request body that is hashed.
+_NON_BODY_KWARGS: Final[frozenset[str]] = frozenset(
+    {"api_key", "api_base", "extra_headers", "timeout", "max_retries"}
 )
 # Sampling params a provider may reject. Only these names can appear in a reason token.
 _SAMPLING_PARAMS: Final[tuple[str, ...]] = ("temperature", "top_p", "max_tokens")
@@ -263,12 +270,15 @@ class LiteLlmAdapter:
             )
 
         deadline = time.monotonic() + self.budget_s
+        attempt_counter = itertools.count(1)  # one numbering across hops, retries and re-asks
         rows: list[AdapterResult] = []  # every provider attempt before the final result
         failed_outcome: AdapterResult | None = None
         for index, hop in enumerate(hops):
             now = time.monotonic()
             hop_deadline = now + max(deadline - now, 0.0) / (len(hops) - index)
-            hop_rows, outcome = await self._call_hop(observation, hop, hop_deadline, deadline)
+            hop_rows, outcome = await self._call_hop(
+                observation, hop, hop_deadline, deadline, attempt_counter
+            )
             if outcome.failure_reason is None:
                 # A reply came back (even an unparseable one): parse failures are the
                 # runner's to coerce, never a reason to hop to another model.
@@ -301,6 +311,7 @@ class LiteLlmAdapter:
         hop: _Hop,
         hop_deadline: float,
         deadline: float,
+        attempt_counter: Iterator[int],
     ) -> tuple[list[AdapterResult], AdapterResult]:
         """Call one target (with transient retries) and, if the reply is unusable, re-ask.
 
@@ -308,7 +319,7 @@ class LiteLlmAdapter:
         reply, or the last failure when no reply ever came back.
         """
         messages = build_messages(observation, system_prompt=self._system_prompt_for(observation))
-        rows = await self._call_model(observation, hop, messages, hop_deadline)
+        rows = await self._call_model(observation, hop, messages, hop_deadline, attempt_counter)
         outcome = rows[-1]
         for _ in range(self._reask_invalid):
             if (
@@ -323,7 +334,7 @@ class LiteLlmAdapter:
                 {"role": "assistant", "content": outcome.raw_response},
                 {"role": "user", "content": _REASK_INSTRUCTION},
             ]
-            more = await self._call_model(observation, hop, messages, deadline)
+            more = await self._call_model(observation, hop, messages, deadline, attempt_counter)
             rows.extend(more)
             if more[-1].failure_reason is not None:
                 break  # the unusable first reply stays the outcome; the re-ask just failed
@@ -336,6 +347,7 @@ class LiteLlmAdapter:
         hop: _Hop,
         messages: list[dict[str, str]],
         deadline: float,
+        attempt_counter: Iterator[int],
     ) -> list[AdapterResult]:
         """Issue one logical call; return every provider attempt, the last being the outcome.
 
@@ -367,6 +379,9 @@ class LiteLlmAdapter:
             }
         if hop.extra_headers:
             kwargs["extra_headers"] = {**kwargs.get("extra_headers", {}), **hop.extra_headers}
+        request_sha256 = hashlib.sha256(
+            canonical_json({k: v for k, v in kwargs.items() if k not in _NON_BODY_KWARGS}).encode()
+        ).hexdigest()
         # Deterministic jitter seed: bind to the observation contents so a
         # replay of the same observation produces an identical backoff schedule.
         rng = SeededRng(f"{observation.phase}:{observation.you.player_id}:{model_id}")
@@ -394,6 +409,8 @@ class LiteLlmAdapter:
                         latency_ms=_elapsed_ms(start),
                         auth_secret=hop.auth_secret,
                         attempts=len(failed) + 1,
+                        attempt_index=next(attempt_counter),
+                        request_sha256=request_sha256,
                     )
                 )
                 raise
@@ -411,7 +428,16 @@ class LiteLlmAdapter:
             # The failed attempts (the last one terminal) are already recorded in ``failed``.
             return failed
 
-        return [*failed, self._reply_row(response, model_id=model_id, latency_ms=latency_ms)]
+        return [
+            *failed,
+            self._reply_row(
+                response,
+                model_id=model_id,
+                latency_ms=latency_ms,
+                attempt_index=next(attempt_counter),
+                request_sha256=request_sha256,
+            ),
+        ]
 
     def _failure_row(
         self,
@@ -421,6 +447,8 @@ class LiteLlmAdapter:
         latency_ms: int,
         auth_secret: str | None,
         attempts: int,
+        attempt_index: int,
+        request_sha256: str,
     ) -> AdapterResult:
         error_kind = type(exc).__name__
         error_message = _redact_error_message(str(exc), auth_secret)
@@ -434,6 +462,8 @@ class LiteLlmAdapter:
             ),
             latency_ms=latency_ms,
             model_id=model_id,
+            attempt_index=attempt_index,
+            request_sha256=request_sha256,
             status="provider_error",
             error=f"{error_kind}: {error_message}",
             failure=LlmCallFailed(
@@ -443,18 +473,26 @@ class LiteLlmAdapter:
             openrouter_audit=self._openrouter_audit(None, requested_model_slug=model_id),
         )
 
-    def _reply_row(self, response: Any, *, model_id: str, latency_ms: int) -> AdapterResult:
+    def _reply_row(
+        self,
+        response: Any,
+        *,
+        model_id: str,
+        latency_ms: int,
+        attempt_index: int,
+        request_sha256: str,
+    ) -> AdapterResult:
         # ``raw_response`` is the model's original text; the contract parser itself
         # tolerates think blocks, code fences and prose around the JSON object.
         text = _extract_text(response)
         parsed = parse_agent_response(text)
         status: AdapterStatus
         error: str | None = None
+        finish_reason = _extract_finish_reason(response)
         if isinstance(parsed, AgentResponse):
             status = "ok"
         else:
             status = "invalid_json" if parsed.reason == "INVALID_JSON" else "schema_violation"
-            finish_reason = _extract_finish_reason(response)
             if _is_truncated(text, finish_reason):
                 # Reasoning models can spend all of max_tokens thinking; say so instead
                 # of reporting a generic parse failure. ``reasoning_content`` is never
@@ -480,6 +518,12 @@ class LiteLlmAdapter:
             cost_usd=_extract_cost(response),
             model_id=model_id,
             provider_response_id=_extract_response_id(response),
+            served_model=_extract_served_model(response),
+            reasoning_tokens=_extract_reasoning_tokens(response),
+            cached_tokens=_extract_cached_tokens(response),
+            finish_reason=finish_reason,
+            attempt_index=attempt_index,
+            request_sha256=request_sha256,
             status=status,
             error=error,
             openrouter_audit=self._openrouter_audit(response, requested_model_slug=model_id),
@@ -577,6 +621,24 @@ def _extract_reasoning_tokens(response: Any) -> int | None:
     details = getattr(usage, "completion_tokens_details", None)
     value = getattr(details, "reasoning_tokens", None)
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _extract_cached_tokens(response: Any) -> int | None:
+    """Cached input tokens: OpenAI-style ``prompt_tokens_details`` or Anthropic-style field."""
+    usage = getattr(response, "usage", None)
+    details = getattr(usage, "prompt_tokens_details", None)
+    for value in (
+        getattr(details, "cached_tokens", None),
+        getattr(usage, "cache_read_input_tokens", None),
+    ):
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def _extract_served_model(response: Any) -> str | None:
+    value = getattr(response, "model", None)
+    return value if isinstance(value, str) and value else None
 
 
 def _log_unusable_reply(

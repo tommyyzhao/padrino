@@ -136,3 +136,32 @@ def test_canonical_key_is_lab_slash_model_id_lowercase() -> None:
     for bad in ("zz/some-model", "bare-model-no-prefix", "openrouter/bare-model"):
         with pytest.raises(ValueError):
             canonical_model_key("gateway", bad)
+
+
+@pytest.mark.parametrize(
+    ("slug", "key"),
+    [
+        ("clinepass/cline-pass/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash"),
+        ("clinepass/cline-pass/glm-5.1", "zhipu/glm-5.1"),
+        ("clinepass/cline-pass/kimi-k3", "moonshot/kimi-k3"),
+        ("clinepass/cline-pass/qwen4-max", "qwen/qwen4-max"),
+        ("clinepass/cline-pass/MiniMax-M3.1-Flash", "minimax/minimax-m3.1-flash"),
+        ("clinepass/cline-pass/muse-ember-1.0", "meta/muse-ember-1.0"),
+        ("muse/muse-ember-1.0", "meta/muse-ember-1.0"),
+    ],
+)
+def test_clinepass_routes_resolve_the_lab_from_the_model_id(slug: str, key: str) -> None:
+    assert canonical_model_key("gateway", slug) == key
+
+
+@pytest.mark.parametrize(
+    "slug",
+    ["clinepass/cline-pass/llama-5", "clinepass/deepseek-v4.1-flash", "clinepass/cline-pass/"],
+)
+def test_clinepass_unknown_model_fails_loudly(slug: str) -> None:
+    with pytest.raises(ValueError, match="no lab mapping"):
+        canonical_model_key("gateway", slug)
+
+
+def test_deepseek_v41_flash_display_name() -> None:
+    assert pretty_model_name("clinepass/cline-pass/deepseek-v4.1-flash") == "DeepSeek V4.1 Flash"

@@ -24,6 +24,17 @@ GAME_COLUMNS = {
     "gateway_headers",
     "valid_for_stats",
     "valid_for_stats_reason",
+    "failure_class",
+    "failure_seat",
+    "failure_detail",
+}
+CALL_COLUMNS = {
+    "served_model",
+    "reasoning_tokens",
+    "cached_tokens",
+    "finish_reason",
+    "attempt_index",
+    "request_sha256",
 }
 SEAT_COLUMNS = {"params_sent", "reasoning_effort", "served_model"}
 
@@ -68,6 +79,7 @@ def test_0076_adds_ledger_metadata_and_view_and_round_trips(sqlite_db: Path) -> 
     assert "match_performances" not in _tables_and_views(sqlite_db)
     assert GAME_COLUMNS.isdisjoint(_columns(sqlite_db, "games"))
     assert SEAT_COLUMNS.isdisjoint(_columns(sqlite_db, "game_seats"))
+    assert CALL_COLUMNS.isdisjoint(_columns(sqlite_db, "llm_calls"))
 
     command.upgrade(config, "0076")
     assert "reporting_names" not in _tables_and_views(sqlite_db)
@@ -75,8 +87,11 @@ def test_0076_adds_ledger_metadata_and_view_and_round_trips(sqlite_db: Path) -> 
     assert "match_performances" in _tables_and_views(sqlite_db)
     assert GAME_COLUMNS.issubset(_columns(sqlite_db, "games"))
     assert SEAT_COLUMNS.issubset(_columns(sqlite_db, "game_seats"))
+    assert CALL_COLUMNS.issubset(_columns(sqlite_db, "llm_calls"))
+    assert {"failure_class", "is_failure_seat"} <= _columns(sqlite_db, "match_performances")
 
     command.downgrade(config, "0075")
     assert "match_performances" not in _tables_and_views(sqlite_db)
     assert GAME_COLUMNS.isdisjoint(_columns(sqlite_db, "games"))
     assert SEAT_COLUMNS.isdisjoint(_columns(sqlite_db, "game_seats"))
+    assert CALL_COLUMNS.isdisjoint(_columns(sqlite_db, "llm_calls"))

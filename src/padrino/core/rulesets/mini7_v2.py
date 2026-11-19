@@ -28,7 +28,6 @@ from padrino.core.rulesets.mini7_v1 import (
     PLAYER_COUNT,
     PRIVATE_MESSAGE_MAX_CHARS,
     PUBLIC_MESSAGE_MAX_CHARS,
-    PUBLIC_TRANSCRIPT_RECENT_MESSAGE_LIMIT,
     ROLE_COUNTS,
     ROLE_FACTIONS,
     SOLO_FACTIONS,
@@ -47,6 +46,10 @@ RATING_CONTEXT_DISPLAY_LABEL: Final[str] = "Mini 7 v2 canonical team"
 DAY_STRUCTURE: Final[str] = "NOMINATION_TRIAL"
 REVEAL_ROLE_ON_DEATH: Final[bool] = True
 NOMINATION_THRESHOLD: Final[int] = 2
+# v2 observations keep the whole public log: a day holds about 55 public events at most
+# (3 discussion rounds x 7 messages, nominations, defense, verdicts, tallies, deaths), so
+# 1000 never drops anything within MAX_DAYS. v1 keeps its 80-event window.
+PUBLIC_TRANSCRIPT_RECENT_MESSAGE_LIMIT: Final[int] = 1000
 # The runner gives every seat a seeded first name when the caller supplies none.
 AUTO_SEAT_NAMES: Final[bool] = True
 

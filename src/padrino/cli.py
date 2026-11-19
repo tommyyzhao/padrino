@@ -281,8 +281,27 @@ def batch_plan(
     ruleset: str = typer.Option("mini7_v1", "--ruleset", help="Ruleset id."),
     seed_prefix: str = typer.Option(..., "--seed-prefix", help="Seeds are <prefix>-gNN."),
     out: Path | None = typer.Option(None, "--out", help="Write JSON here; default stdout."),
+    prereg: Path | None = typer.Option(
+        None,
+        "--prereg",
+        help="Evidence folder: write PREREG.md, manifest.json, plan.json, pilot.env and "
+        "SHA256SUMS there BEFORE any game runs (refuses to overwrite).",
+    ),
+    base_url: str = typer.Option(
+        "http://127.0.0.1:20128/v1",
+        "--base-url",
+        envvar="PADRINO_GATEWAY_BASE_URL",
+        help="Gateway recorded in the pre-registration (--prereg only).",
+    ),
+    concurrency: int = typer.Option(3, "--concurrency", min=1, help="Parallel games (--prereg)."),
+    timeout_s: int = typer.Option(
+        300,
+        "--timeout-s",
+        min=1,
+        help="PADRINO_LLM_TIMEOUT_SECONDS the pilot runs under (--prereg); 300 as in batch 005.",
+    ),
 ) -> None:
-    """Plan role-balanced showcase seating for a batch as JSON, no I/O beyond --out."""
+    """Plan role-balanced showcase seating for a batch as JSON, no I/O beyond --out/--prereg."""
     from padrino.showcase import build_batch_plan
 
     try:
@@ -295,11 +314,51 @@ def batch_plan(
     except ValueError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from None
+    if prereg is not None:
+        from padrino.pilot import PilotError, write_prereg
+
+        try:
+            write_prereg(
+                prereg, plan, base_url=base_url, concurrency=concurrency, timeout_s=timeout_s
+            )
+        except PilotError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1) from None
+        typer.echo(f"registered in {prereg}")
     text = json.dumps(plan, indent=2, sort_keys=True) + "\n"
-    if out is None:
-        typer.echo(text, nl=False)
-    else:
+    if out is not None:
         out.write_text(text, encoding="utf-8")
+    elif prereg is None:
+        typer.echo(text, nl=False)
+
+
+@app.command("pilot-guard")
+def pilot_guard(
+    folder: Path = typer.Argument(..., help="Evidence folder written by batch-plan --prereg."),
+) -> None:
+    """Refuse (exit 1) a run whose code, timeout or frozen files differ from the registration."""
+    from padrino.pilot import check_prereg
+
+    problems = check_prereg(folder)
+    for problem in problems:
+        typer.echo(problem, err=True)
+    if problems:
+        raise typer.Exit(code=1)
+    typer.echo("registration matches")
+
+
+@app.command("pilot-report")
+def pilot_report_cmd(
+    db: str = typer.Option(..., "--db", help="Batch SQLite file or sqlite+aiosqlite URL."),
+    manifest: Path = typer.Option(..., "--manifest", help="manifest.json from --prereg."),
+) -> None:
+    """Print PASS or FAIL per pre-registered gate, plus spend and failure attribution."""
+    from padrino.pilot import format_report, pilot_report
+
+    loaded = json.loads(manifest.read_text(encoding="utf-8"))
+    report = pilot_report(db, loaded)
+    typer.echo(format_report(report, loaded))
+    raise typer.Exit(code=0 if report["passed"] else 2)
 
 
 @app.command("showcase")
@@ -343,15 +402,28 @@ def showcase(
         "--casual",
         help="Casual game: duplicate models allowed, seats show model names, identity transparent.",
     ),
+    ruleset: str | None = typer.Option(
+        None,
+        "--ruleset",
+        help="Ruleset id (default: the --plan's ruleset, else mini7_v1).",
+    ),
 ) -> None:
     """Run one unranked AI showcase for localhost viewing (anonymous benchmark by default)."""
-    from padrino.showcase import ShowcaseError, load_batch_game, run_showcase
+    from padrino.showcase import (
+        DEFAULT_RULESET_ID,
+        ShowcaseError,
+        load_batch_game,
+        run_showcase,
+    )
 
     try:
         if plan is not None:
             if models or game_index is None or seed is not None:
                 raise ShowcaseError("--plan needs --game-index and no MODEL or --seed arguments")
-            models, seed = load_batch_game(plan, game_index)
+            models, seed, plan_ruleset = load_batch_game(plan, game_index)
+            if ruleset is not None and ruleset != plan_ruleset:
+                raise ShowcaseError(f"--ruleset {ruleset} contradicts the plan's {plan_ruleset}")
+            ruleset = plan_ruleset
         elif not models:
             raise ShowcaseError("Give seven MODEL slugs, or --plan with --game-index")
         asyncio.run(
@@ -363,11 +435,13 @@ def showcase(
                 key_ref=key_ref,
                 language=None if language.lower() == "none" else language,
                 casual=casual,
+                ruleset_id=ruleset or DEFAULT_RULESET_ID,
             )
         )
     except ShowcaseError as exc:
         typer.echo(str(exc), err=True)
-        raise typer.Exit(code=1) from None
+        # 75 (EX_TEMPFAIL): an infrastructure failure; the pilot driver may re-run the same seed.
+        raise typer.Exit(code=75 if exc.failure_class == "infrastructure" else 1) from None
 
 
 @app.command("mafia2video")

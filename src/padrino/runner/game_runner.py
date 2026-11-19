@@ -60,6 +60,7 @@ from padrino.core.enums import (
     RatingContextKind,
     Role,
 )
+from padrino.core.observation_privacy import FORBIDDEN_MEMORY_TOKENS
 from padrino.core.observations import Observation, format_phase_id
 from padrino.core.rulesets import Ruleset as CoreRuleset
 from padrino.core.rulesets import get_ruleset, mini7_v1
@@ -527,7 +528,22 @@ async def _persist_roles_assigned(
                 faction=spec["faction"],
                 alive=True,
                 params_sent=persistence.params_sent.get(spec["public_player_id"]),
+                reasoning_effort=_reasoning_effort_sent(
+                    persistence.params_sent.get(spec["public_player_id"])
+                ),
             )
+
+
+def _reasoning_effort_sent(params: Mapping[str, Any] | None) -> str | None:
+    """Reasoning effort the request actually carried, else None (never invented)."""
+    if not params:
+        return None
+    direct = params.get("reasoning_effort")
+    if isinstance(direct, str) and direct:
+        return direct
+    nested = params.get("reasoning")
+    effort = nested.get("effort") if isinstance(nested, Mapping) else None
+    return effort if isinstance(effort, str) and effort else None
 
 
 def _should_apply_ratings(
@@ -989,6 +1005,12 @@ async def _persist_llm_call(
             funding_source=funding_source,
             provider_credential_id=(attribution.credential_id if attribution is not None else None),
             provider_response_id=result.provider_response_id,
+            served_model=result.served_model,
+            reasoning_tokens=result.reasoning_tokens,
+            cached_tokens=result.cached_tokens,
+            finish_reason=result.finish_reason,
+            attempt_index=result.attempt_index,
+            request_sha256=result.request_sha256,
             openrouter_requested_model_slug=(
                 openrouter_audit.requested_model_slug
                 if openrouter_audit is not None
@@ -1014,6 +1036,14 @@ async def _persist_llm_call(
                 openrouter_audit.routing_policy_hash if openrouter_audit is not None else None
             ),
         )
+        if result.served_model is not None:
+            # First served model wins on the seat; each call row keeps its own.
+            await games_repo.set_seat_served_model(
+                session,
+                game_id=persistence.game_id,
+                public_player_id=observation.you.player_id,
+                served_model=result.served_model,
+            )
         settlement: CallFundingSettlement | None = None
         if pricing.cost_usd is not None and persistence.settlement_clock is not None:
             settings = persistence.settings or get_settings()
@@ -1073,25 +1103,47 @@ def _resume_phase(state: GameState, event_log: EventLog, ruleset: Any) -> tuple[
     return next_phase_for_state(state, ruleset), False
 
 
-async def _default_tick_runner(
-    state: GameState,
-    event_log: EventLog,
-    eligible_seats: Sequence[Seat],
-    adapter: LlmAdapter,
-    ruleset: CoreRuleset,
-    ranked: bool,
-    timeout_s: float,
-) -> dict[str, AgentResponse]:
-    """Run the standard benchmark tick barrier."""
-    return await run_tick(
-        state,
-        event_log,
-        eligible_seats,
-        adapter,
-        timeout_s=timeout_s,
-        ruleset=ruleset,
-        ranked=ranked,
-    )
+def _benchmark_tick_runner() -> TickRunner:
+    """Per-game benchmark tick barrier that carries each seat's ``memory_update`` forward.
+
+    The latest non-empty update replaces the seat's memory and is shown to that seat only,
+    capped at the ruleset limit. A coerced failure carries an empty update, so a timeout or
+    bad reply never wipes it. In ranked games an update naming a forbidden identity token is
+    dropped rather than aborting the tick. ponytail: memory lives in this closure, so a
+    resumed game restarts with empty memories; persist it if mid-game resume is used for
+    pilots.
+    """
+    memories: dict[str, str] = {}
+
+    async def run(
+        state: GameState,
+        event_log: EventLog,
+        eligible_seats: Sequence[Seat],
+        adapter: LlmAdapter,
+        ruleset: CoreRuleset,
+        ranked: bool,
+        timeout_s: float,
+    ) -> dict[str, AgentResponse]:
+        responses = await run_tick(
+            state,
+            event_log,
+            eligible_seats,
+            adapter,
+            timeout_s=timeout_s,
+            ruleset=ruleset,
+            ranked=ranked,
+            private_memories=memories,
+        )
+        for seat_id, response in responses.items():
+            update = response.memory_update[: ruleset.MEMORY_UPDATE_MAX_CHARS]
+            if not update.strip():
+                continue
+            if ranked and any(t in update.lower() for t in FORBIDDEN_MEMORY_TOKENS):
+                continue
+            memories[seat_id] = update
+        return responses
+
+    return run
 
 
 _PUBLIC_MESSAGE_PHASE_KINDS: Final[frozenset[PhaseKind]] = frozenset(
@@ -1574,7 +1626,7 @@ async def drive_game_loop(
     llm_calls: list[AdapterResult] = []
     recording: LlmAdapter = _RecordingAdapter(adapter, llm_calls, persistence)
     state = resume.state if resume is not None else initial_state()
-    run_phase_tick = tick_runner or _default_tick_runner
+    run_phase_tick = tick_runner or _benchmark_tick_runner()
     seat_failure_limit = (
         persistence.settings if persistence is not None and persistence.settings else get_settings()
     ).padrino_llm_seat_failure_limit
@@ -1884,7 +1936,6 @@ async def run_game(
         adapter,
         ranked,
         persistence=persistence,
-        tick_runner=_default_tick_runner,
         resume=effective_resume,
     )
 

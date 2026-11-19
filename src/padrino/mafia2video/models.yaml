@@ -32,5 +32,6 @@ models:
   - {match: muse, lab: meta, voice: Aoede, style: "breezy, friendly, easygoing"}
   - {match: gemini, lab: google, voice: Zephyr, style: "bright, quick-witted"}
   - {match: mistral, lab: mistral, voice: Orus, style: "firm, continental"}
+  - {match: deepseek-v4.1-flash, lab: deepseek, voice: Alnilam, style: "dry, precise, a bookkeeper who has seen everything and is not impressed"}
   - {match: deepseek, lab: deepseek, voice: Iapetus, style: "clear, methodical"}
   - {match: qwen, lab: qwen, voice: Achird, style: "friendly, earnest"}

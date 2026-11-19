@@ -250,6 +250,7 @@ async def add_seat(
     faction: str,
     alive: bool = True,
     params_sent: dict[str, Any] | None = None,
+    reasoning_effort: str | None = None,
 ) -> GameSeat:
     seat = GameSeat(
         game_id=game_id,
@@ -260,10 +261,26 @@ async def add_seat(
         faction=faction,
         alive=alive,
         params_sent=params_sent,
+        reasoning_effort=reasoning_effort,
     )
     session.add(seat)
     await session.flush()
     return seat
+
+
+async def set_seat_served_model(
+    session: AsyncSession, *, game_id: uuid.UUID, public_player_id: str, served_model: str
+) -> None:
+    """Record the model the gateway reported serving a seat (first report wins)."""
+    await session.execute(
+        update(GameSeat)
+        .where(
+            GameSeat.game_id == game_id,
+            GameSeat.public_player_id == public_player_id,
+            GameSeat.served_model.is_(None),
+        )
+        .values(served_model=served_model)
+    )
 
 
 async def mark_seat_eliminated(

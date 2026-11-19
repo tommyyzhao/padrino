@@ -164,6 +164,17 @@ class AdapterResult(BaseModel):
     cost_usd: float | None = None
     model_id: str | None = None
     provider_response_id: str | None = None
+    # Call facts that cannot be rebuilt afterwards (None when the provider did not say):
+    # the model the gateway says it served (``response.model``), hidden-reasoning and cached
+    # input token counts, the provider's ``finish_reason``, the 1-based attempt number within
+    # one logical call (retries and re-asks count), and a sha256 of the final request body
+    # (model, messages, sampling params; never credentials, headers or timeouts).
+    served_model: str | None = None
+    reasoning_tokens: int | None = None
+    cached_tokens: int | None = None
+    finish_reason: str | None = None
+    attempt_index: int | None = None
+    request_sha256: str | None = None
     openrouter_audit: OpenRouterCallAudit | None = None
     status: AdapterStatus = "ok"
     error: str | None = None
