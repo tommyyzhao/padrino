@@ -7677,6 +7677,32 @@ HANDOFF GATES: green on ralph/padrino-v9 (backend 2115 / frontend e2e 20); tree 
   into a plausible game. (3) SQLite tests hid a production Postgres race. (4) A gateway in the
   path can rewrite prompts; benchmark traffic must opt out and the proxy config is part of the run.
 
+## 2026-11-19 PDT - Benchmark-v2 design + pilot readiness (no story ids)
+- Audited the first film feedback, rules fidelity, identity ledger, methodology and public leaderboard design.
+  Reports/evidence: ~/Documents/private-blog-memory/padrino-blog/audit-20261117/ and design-20261118/.
+- Rules: mini7_v1 never reveals dead roles; retain its data, label the variant. mini7_v2 adds death flips,
+  nomination/defense/majority trial. Publish no v2 ranking from a 10-game pilot.
+- Methodology: historical batches never sent temperature/top_p and did not balance model×role. New showcase sends
+  params; batch-plan balances roles. Do not treat old default-provider-sampling runs as 0.7/1.0.
+- First film: narrator 56% speech; v2 plan 2%; v2 voices full public and mafia debate; estimated 29.4 min.
+  Stage QA measured 0 overlap/contrast violations, 0 dead speakers, max unreadable transition 0.23s. See video archive.
+- Reporting design changed twice by user: per-model callsigns were removed; ranked/benchmark seats now get
+  deterministic random human names; casual showcase shows model names, duplicates numbered. Human UI naming deferred.
+- Pilot prep: memory carry-forward fixed (v1 prompts with empty scripted memory remain byte-identical); v2 full log;
+  llm_calls records served model, reasoning/cached tokens, finish reason, attempt, credential-free request hash.
+  Prereg gates: >=8/10 complete, parse fail <=2%, draws <=3, trial on >=60% days. 3-way parallel, per-game DB,
+  same-seed infrastructure retry. No pilot games run.
+- Pilot lineup: Sonnet, Haiku, GPT-6 Luna, MiniMax M3.1 Flash, Muse Ember, DeepSeek V4.1 Flash, GLM 5.3 Flash.
+  Grok quota exhausted; user accepted ClinePass GLM replacement. Harness footnote accepted: x-token-saver off
+  disables caveman/ponytail, but cc adds "You are Claude Code" and several routes have opaque ~2k prompt overhead.
+  Codex's long default does NOT apply because Padrino sends a system message. Probe archive in design folder.
+- Full test at a1fb336: 3807 passed, 51 skipped, 13 deselected. After GLM commit 9b234db, full suite not rerun;
+  ruff/mypy, 22 film plan tests and 63 mafia2video tests passed.
+- D1 `padrino-ledger` holds 32 games, 224 seats, 3512 events, 2319 calls, 13 valid. Private; no Worker exposes it.
+- Resume: rerun `uv run pytest -m "not integration" -q`; prereg exact lineup with `padrino batch-plan ... --prereg`;
+  inspect manifest, then `scripts/run-pilot.sh <folder>`, 3 workers; run pilot-report. Gateway raw mode request was
+  sent to 9router-87 but user accepted footnote, so do not block pilot on it.
+
 ## 2026-11-17 PST - mafia2video (feat/mafia2video, no story ids)
 - New package + `padrino mafia2video` CLI + docs/mafia2video.md; tests/mafia2video (28). Commits
   4f1b74d, 722ec9e, 73e8408, a8ad70d. Branch not pushed or merged (user call).
