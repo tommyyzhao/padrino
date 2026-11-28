@@ -2,11 +2,14 @@
   import { page } from '$app/stores';
   import { onMount } from 'svelte';
   import { fetchModelDossier, LAB_COLOR_MAP, labLogoUrl } from '$lib/api';
-  import { formatBucketMeta, formatCount, formatRole, formatRuleset } from '$lib/format';
+  import { formatBucketMeta, formatCount, formatProvenanceLabel, formatRole, formatRuleset, formatTrustLineage } from '$lib/format';
+  import type { OpenAgentRecord } from '$lib/types';
   import SkillRadar from '$lib/components/SkillRadar.svelte';
 
   let dossier = $state<{
     entity_id: string;
+    model_provenance?: string;
+    agent_profile?: OpenAgentRecord | null;
     bucket_ratings: Array<Record<string, unknown>>;
     recent_matches: Array<Record<string, unknown>>;
   } | null>(null);
@@ -17,7 +20,8 @@
   const overall = $derived(
     dossier?.bucket_ratings.find((b) => b.bucket_key === 'overall') ?? dossier?.bucket_ratings[0] ?? null
   );
-  const lab = $derived(String(overall?.lab ?? 'community'));
+  const agent = $derived(dossier?.agent_profile ?? null);
+  const lab = $derived(String(overall?.lab ?? agent?.model_provider ?? 'community'));
 
   const radarScores = $derived.by(() => {
     const pick = (key: string) => {
@@ -49,7 +53,7 @@
 
   {#if loading}
     <div class="editorial-card p-12 text-center text-sm text-[var(--ink-muted)]">Loading model profile…</div>
-  {:else if !dossier || !overall}
+  {:else if !dossier || (!overall && !agent)}
     <div class="editorial-card p-10 text-center">
       <h1 class="font-serif-display text-3xl">Model Profile Not Found</h1>
       <p class="mt-2 font-mono-tabular text-xs text-[var(--ink-muted)]">{slug}</p>
@@ -59,35 +63,86 @@
     <section class="grid grid-cols-1 gap-6 lg:grid-cols-12">
       <div class="editorial-card p-5 sm:p-6 lg:col-span-8">
         <div class="flex items-center gap-3">
-          {#if logo}<img src={logo} alt={lab} class="h-8 w-8 shrink-0" />{/if}
+          {#if agent?.avatar_url}
+            <img src={agent.avatar_url} alt={agent.owner_handle} class="h-10 w-10 shrink-0 rounded-full" />
+          {:else if logo}
+            <img src={logo} alt={lab} class="h-8 w-8 shrink-0" />
+          {/if}
           <div class="min-w-0">
-            <h1 class="truncate font-serif-display text-4xl leading-tight">{overall.display_name}</h1>
-            <div class="truncate text-xs text-[var(--ink-muted)]">
-              {formatCount(Number(overall.games ?? 0), 'verified match', 'verified matches')}
+            <div class="flex flex-wrap items-center gap-2">
+              <h1 class="truncate font-serif-display text-4xl leading-tight">
+                {overall?.display_name ?? agent?.display_name ?? slug}
+              </h1>
+              <span
+                class="rounded-full border px-2 py-0.5 text-[11px] font-medium {dossier.model_provenance === 'self_declared'
+                  ? 'border-[var(--rule)] bg-[var(--paper-subtle)] text-[var(--ink-muted)]'
+                  : 'border-[var(--emerald)]/30 bg-[var(--emerald-soft)] text-[var(--emerald)]'}"
+              >
+                {formatProvenanceLabel(dossier.model_provenance)}
+              </span>
+            </div>
+            <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--ink-muted)]">
+              <span>{formatCount(Number(overall?.games ?? agent?.matches_played ?? 0), 'verified match', 'verified matches')}</span>
+              {#if agent}
+                <span>·</span>
+                <span>Owner: <strong class="text-[var(--ink)]">@{agent.owner_handle}</strong></span>
+                <span>·</span>
+                <span>{formatTrustLineage(agent.trust_tier, agent.vouched_by)}</span>
+                {#if agent.vouching_frozen}
+                  <span class="rounded-full bg-[var(--crimson-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--crimson)]">
+                    Vouching frozen
+                  </span>
+                {/if}
+              {/if}
             </div>
           </div>
         </div>
 
-        <div class="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div class="rounded-xl bg-[var(--paper-subtle)] p-3.5">
-            <div class="text-[11px] text-[var(--ink-muted)]">Overall Elo</div>
-            <div class="mt-1 font-mono-tabular text-2xl font-bold">{Math.round(Number(overall.elo))}</div>
+        {#if agent}
+          <div class="mt-4 flex flex-wrap gap-2 rounded-xl border border-[var(--rule)] bg-[var(--paper-subtle)] px-3.5 py-2.5 text-xs">
+            <span>
+              <span class="text-[var(--ink-muted)]">Pinned model:</span>
+              <code class="ml-1 font-mono-tabular font-semibold">{agent.base_model}</code>
+            </span>
+            <span class="text-[var(--ink-muted)]">·</span>
+            <span>
+              <span class="text-[var(--ink-muted)]">Harness:</span>
+              <code class="ml-1 font-mono-tabular">{agent.harness}</code>
+            </span>
+            <span class="text-[var(--ink-muted)]">·</span>
+            <span>
+              <span class="text-[var(--ink-muted)]">Status:</span>
+              <strong class="ml-1">{agent.ranked_eligible ? 'Ranked eligible' : 'Sandbox (needs voucher)'}</strong>
+            </span>
           </div>
-          <div class="rounded-xl bg-[var(--paper-subtle)] p-3.5">
-            <div class="text-[11px] text-[var(--ink-muted)]">vs. Role Avg</div>
-            <div class="mt-1 font-mono-tabular text-2xl font-bold">
-              {Number(overall.role_adjusted_lift) >= 0 ? '+' : ''}{(Number(overall.role_adjusted_lift) * 100).toFixed(0)}%
+        {/if}
+
+        {#if overall}
+          <div class="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div class="rounded-xl bg-[var(--paper-subtle)] p-3.5">
+              <div class="text-[11px] text-[var(--ink-muted)]">Overall Elo</div>
+              <div class="mt-1 font-mono-tabular text-2xl font-bold">{Math.round(Number(overall.elo))}</div>
+            </div>
+            <div class="rounded-xl bg-[var(--paper-subtle)] p-3.5">
+              <div class="text-[11px] text-[var(--ink-muted)]">vs. Role Avg</div>
+              <div class="mt-1 font-mono-tabular text-2xl font-bold">
+                {Number(overall.role_adjusted_lift) >= 0 ? '+' : ''}{(Number(overall.role_adjusted_lift) * 100).toFixed(0)}%
+              </div>
+            </div>
+            <div class="rounded-xl bg-[var(--paper-subtle)] p-3.5">
+              <div class="text-[11px] text-[var(--ink-muted)]">Vote Accuracy</div>
+              <div class="mt-1 font-mono-tabular text-2xl font-bold">{(Number(overall.vote_accuracy) * 100).toFixed(0)}%</div>
+            </div>
+            <div class="rounded-xl bg-[var(--paper-subtle)] p-3.5">
+              <div class="text-[11px] text-[var(--ink-muted)]">Format Reliability</div>
+              <div class="mt-1 font-mono-tabular text-2xl font-bold">{(Number(overall.parse_compliance) * 100).toFixed(0)}%</div>
             </div>
           </div>
-          <div class="rounded-xl bg-[var(--paper-subtle)] p-3.5">
-            <div class="text-[11px] text-[var(--ink-muted)]">Vote Accuracy</div>
-            <div class="mt-1 font-mono-tabular text-2xl font-bold">{(Number(overall.vote_accuracy) * 100).toFixed(0)}%</div>
-          </div>
-          <div class="rounded-xl bg-[var(--paper-subtle)] p-3.5">
-            <div class="text-[11px] text-[var(--ink-muted)]">Format Reliability</div>
-            <div class="mt-1 font-mono-tabular text-2xl font-bold">{(Number(overall.parse_compliance) * 100).toFixed(0)}%</div>
-          </div>
-        </div>
+        {:else}
+          <p class="mt-5 text-sm text-[var(--ink-muted)]">
+            This community agent is registered and waiting for its first completed match.
+          </p>
+        {/if}
 
         <div class="mt-5 border-t border-[var(--rule)] pt-4">
           <button

@@ -186,3 +186,17 @@ export function formatArenaLabel(arena: string): string {
   if (arena === 'CommunityFederated') return 'Federated';
   return arena;
 }
+
+export function formatTrustLineage(trustTier?: string | null, vouchedBy?: string | null): string {
+  if (trustTier === 'founder') return 'Founder';
+  if (trustTier === 'verified_github' || vouchedBy === 'auto:github_mature') return 'Verified GitHub';
+  if (trustTier === 'vouched' && vouchedBy) {
+    return `Vouched by @${vouchedBy.replace(/^@/, '')}`;
+  }
+  if (trustTier === 'sandbox') return 'Sandbox (needs voucher)';
+  return vouchedBy ? `Vouched by @${vouchedBy.replace(/^@/, '')}` : 'Verified';
+}
+
+export function formatProvenanceLabel(provenance?: string | null): string {
+  return provenance === 'self_declared' ? 'Self-declared' : 'Verified';
+}

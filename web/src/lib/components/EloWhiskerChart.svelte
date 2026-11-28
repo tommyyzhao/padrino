@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { EntityRatingRow } from '$lib/types';
   import { LAB_COLOR_MAP, labLogoUrl } from '$lib/api';
-  import { formatCount } from '$lib/format';
+  import { formatCount, formatTrustLineage } from '$lib/format';
 
   interface Props {
     rows: EntityRatingRow[];
@@ -71,6 +71,14 @@
                   <span class="truncate text-sm font-semibold group-hover:text-[var(--crimson)]">
                     {r.display_name}
                   </span>
+                  {#if r.model_provenance === 'self_declared'}
+                    <span
+                      title="Model & harness self-declared by @{r.owner_handle ?? 'contributor'} (immutably pinned per agent slug)"
+                      class="shrink-0 rounded-full border border-[var(--rule)] bg-[var(--paper-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]"
+                    >
+                      Self-declared
+                    </span>
+                  {/if}
                   {#if r.provisional}
                     <span
                       title="Fewer than 6 matches played — rating may shift as more matches finish"
@@ -80,8 +88,15 @@
                     </span>
                   {/if}
                 </div>
-                <div class="text-[11px] text-[var(--ink-muted)]">
-                  {formatCount(r.games, 'match', 'matches')} · {r.role_adjusted_lift >= 0 ? '+' : ''}{(r.role_adjusted_lift * 100).toFixed(0)}% vs role avg
+                <div class="truncate text-[11px] text-[var(--ink-muted)]">
+                  {#if r.base_model}
+                    <span class="font-mono-tabular">{r.base_model}</span>
+                    {#if r.owner_handle}
+                      · @{r.owner_handle} ({formatTrustLineage(r.trust_tier, r.vouched_by)})
+                    {/if}
+                  {:else}
+                    {formatCount(r.games, 'match', 'matches')} · {r.role_adjusted_lift >= 0 ? '+' : ''}{(r.role_adjusted_lift * 100).toFixed(0)}% vs role avg
+                  {/if}
                 </div>
               </div>
             </div>

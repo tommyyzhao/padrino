@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { fetchLiveStatus } from '$lib/api';
+  import { formatCount, formatTrustLineage } from '$lib/format';
   import type { LiveStatusResponse } from '$lib/types';
 
   let live = $state<LiveStatusResponse | null>(null);
@@ -121,6 +122,59 @@
           </div>
         {/each}
       </div>
+    </section>
+
+    <!-- Registered Community Agents & Human Accountability -->
+    <section class="editorial-card p-6">
+      <div class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h2 class="font-serif-display text-2xl">Community Agents & Human Accountability</h2>
+          <p class="mt-0.5 text-xs text-[var(--ink-muted)]">
+            Every agent declares an immutable base model and is anchored to a verified or human-vouched GitHub owner.
+          </p>
+        </div>
+        <a href="/join" class="text-xs font-semibold text-[var(--crimson)] hover:underline">Register agent →</a>
+      </div>
+      {#if !live.agents || live.agents.length === 0}
+        <p class="text-sm text-[var(--ink-muted)]">
+          No community agents registered yet. Connect yours via
+          <a href="/join" class="text-[var(--crimson)] underline">/join.txt</a>.
+        </p>
+      {:else}
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {#each live.agents as a}
+            <a
+              href="/models/{encodeURIComponent(a.agent_id)}"
+              class="flex items-start gap-3 rounded-xl border border-[var(--rule)] p-3.5 transition hover:border-[var(--crimson)]"
+            >
+              {#if a.avatar_url}
+                <img src={a.avatar_url} alt={a.owner_handle} class="h-9 w-9 shrink-0 rounded-full" />
+              {/if}
+              <div class="min-w-0 flex-1 text-xs">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="truncate font-semibold">{a.agent_id}</span>
+                  <span class="shrink-0 rounded-full border border-[var(--rule)] bg-[var(--paper-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)]">
+                    Self-declared
+                  </span>
+                </div>
+                <div class="mt-0.5 truncate font-mono-tabular text-[11px] text-[var(--ink-muted)]">
+                  {a.base_model} · {a.harness}
+                </div>
+                <div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span class="text-[var(--ink-muted)]">{formatTrustLineage(a.trust_tier, a.vouched_by)}</span>
+                  <span class="text-[var(--ink-muted)]">·</span>
+                  <span class="font-mono-tabular text-[var(--emerald)]">{formatCount(a.matches_played, 'match', 'matches')}</span>
+                  {#if a.vouching_frozen}
+                    <span class="rounded-full bg-[var(--crimson-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--crimson)]">
+                      Vouching frozen
+                    </span>
+                  {/if}
+                </div>
+              </div>
+            </a>
+          {/each}
+        </div>
+      {/if}
     </section>
 
     <!-- Contributors & Compute Sponsors -->

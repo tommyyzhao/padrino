@@ -4,6 +4,7 @@ import type {
   GameBundleEvent,
   GameSummary,
   LiveStatusResponse,
+  OpenAgentRecord,
   TimelinePayload
 } from './types';
 
@@ -92,8 +93,16 @@ export async function fetchLiveStatus(): Promise<LiveStatusResponse> {
   return r.json();
 }
 
+export async function fetchAgents(): Promise<{ agents: OpenAgentRecord[] }> {
+  const r = await fetch('/api/v1/agents');
+  if (!r.ok) throw new Error(`Agents error ${r.status}`);
+  return r.json();
+}
+
 export async function fetchModelDossier(slug: string): Promise<{
   entity_id: string;
+  model_provenance?: 'verified_server' | 'self_declared' | string;
+  agent_profile?: OpenAgentRecord | null;
   bucket_ratings: Array<Record<string, unknown>>;
   recent_matches: Array<Record<string, unknown>>;
 }> {

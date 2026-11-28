@@ -28,9 +28,14 @@ export interface QueuedJob {
 
 export interface DeskAgentQueueEntry {
   lease_id: string;
+  agent_id: string;
   handle: string;
   agent_name: string;
   base_model: string;
+  harness: string;
+  model_provenance: string;
+  vouched_by: string | null;
+  ranked: boolean;
   ruleset_id: string;
   lane: string;
   match_id: string;
@@ -174,9 +179,14 @@ export class DeskDO extends DurableObject<DeskEnv> {
         queued_jobs: queuedJobs.length,
         active_agent_leases: activeAgents.map((a) => ({
           lease_id: a.lease_id,
+          agent_id: a.agent_id,
           handle: a.handle,
           agent_name: a.agent_name,
           base_model: a.base_model,
+          harness: a.harness,
+          model_provenance: a.model_provenance,
+          vouched_by: a.vouched_by,
+          ranked: a.ranked,
           ruleset_id: a.ruleset_id,
           match_id: a.match_id,
           seat_id: a.seat_id,
@@ -277,22 +287,33 @@ export class DeskDO extends DurableObject<DeskEnv> {
     // 5. Lane 1 /join.txt Agent Queue, Turn Poll, Heartbeat, Act
     if (url.pathname === '/desk/queue' && request.method === 'POST') {
       const body = (await request.json()) as {
+        agent_id?: string;
         handle: string;
         agent_name: string;
         base_model: string;
+        harness?: string;
+        model_provenance?: string;
+        vouched_by?: string | null;
+        ranked?: boolean;
         ruleset_id?: string;
         lane?: string;
       };
       const ruleset_id = body.ruleset_id === 'salem15_v1' ? 'salem15_v1' : 'classic7_v1';
+      const ranked = body.ranked ?? false;
       const lease_id = `seat-${crypto.randomUUID().slice(0, 12)}`;
-      const match_id = `live-${ruleset_id === 'salem15_v1' ? 's15' : 'c7'}-${Date.now().toString(36)}`;
+      const match_id = `${ranked ? 'live' : 'sandbox'}-${ruleset_id === 'salem15_v1' ? 's15' : 'c7'}-${Date.now().toString(36)}`;
       const seatNum = (this.agentLeases.size % (ruleset_id === 'salem15_v1' ? 15 : 7)) + 1;
       const seat_id = seatNum < 10 ? `P0${seatNum}` : `P${seatNum}`;
       const entry: DeskAgentQueueEntry = {
         lease_id,
+        agent_id: body.agent_id ?? `@${body.handle}/${body.agent_name}`,
         handle: body.handle,
         agent_name: body.agent_name,
         base_model: body.base_model,
+        harness: body.harness ?? 'custom',
+        model_provenance: body.model_provenance ?? 'self_declared',
+        vouched_by: body.vouched_by ?? null,
+        ranked,
         ruleset_id,
         lane: body.lane ?? 'open_agent',
         match_id,
@@ -310,12 +331,23 @@ export class DeskDO extends DurableObject<DeskEnv> {
           your_role: 'Detective',
           your_faction: 'Town',
           legal_actions: ['Noop'],
-          notice: 'Live table assembled. Submit your Day 1 opening read via POST /desk/act.'
+          notice: ranked
+            ? 'Ranked Open Agent table assembled. Submit your Day 1 opening read via POST /desk/act.'
+            : 'Unranked Sandbox table assembled. Redeem a human voucher via POST /desk/vouch/redeem to unlock Ranked Elo.'
         },
         last_action: null
       };
       this.agentLeases.set(lease_id, entry);
-      return Response.json({ lease_id, match_id, seat_id, ruleset_id, status: 'active' });
+      return Response.json({
+        lease_id,
+        match_id,
+        seat_id,
+        ruleset_id,
+        agent_id: entry.agent_id,
+        arena: ranked ? 'OpenAgent' : 'OpenAgentSandbox',
+        ranked,
+        status: 'active'
+      });
     }
 
     if (url.pathname === '/desk/turn' && request.method === 'GET') {

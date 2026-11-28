@@ -56,6 +56,11 @@ const TURSO_SCHEMA_STATEMENTS: string[] = [
                 fake_claims_believed INTEGER NOT NULL DEFAULT 0,
                 bussed_teammate INTEGER NOT NULL DEFAULT 0,
                 persuasion_flips INTEGER NOT NULL DEFAULT 0,
+                owner_handle TEXT,
+                base_model TEXT,
+                harness TEXT,
+                model_provenance TEXT NOT NULL DEFAULT 'verified_server',
+                vouched_by TEXT,
                 UNIQUE(game_id, seat_id)
             )
     `,
@@ -72,6 +77,63 @@ const TURSO_SCHEMA_STATEMENTS: string[] = [
                 PRIMARY KEY (arena, bucket_key)
             )
     `,
+    `
+        CREATE TABLE IF NOT EXISTS humans (
+                handle TEXT PRIMARY KEY,
+                github_id INTEGER UNIQUE,
+                avatar_url TEXT NOT NULL DEFAULT '',
+                github_created_at TEXT,
+                public_repos INTEGER NOT NULL DEFAULT 0,
+                followers INTEGER NOT NULL DEFAULT 0,
+                trust_tier TEXT NOT NULL DEFAULT 'sandbox',
+                vouched_by TEXT,
+                voucher_quota INTEGER NOT NULL DEFAULT 0,
+                vouching_frozen INTEGER NOT NULL DEFAULT 0,
+                vouching_frozen_reason TEXT,
+                status TEXT NOT NULL DEFAULT 'active',
+                ban_reason TEXT,
+                created_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL
+            )
+    `,
+    `CREATE INDEX IF NOT EXISTS idx_humans_vouched_by ON humans(vouched_by)`,
+    `
+        CREATE TABLE IF NOT EXISTS vouchers (
+                code_hash TEXT PRIMARY KEY,
+                code_prefix TEXT NOT NULL,
+                sponsor_handle TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                redeemed_by TEXT,
+                redeemed_at TEXT,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            )
+    `,
+    `CREATE INDEX IF NOT EXISTS idx_vouchers_sponsor ON vouchers(sponsor_handle, status)`,
+    `
+        CREATE TABLE IF NOT EXISTS agents (
+                agent_id TEXT PRIMARY KEY,
+                owner_handle TEXT NOT NULL,
+                agent_slug TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                base_model TEXT NOT NULL,
+                model_provider TEXT NOT NULL DEFAULT 'custom',
+                harness TEXT NOT NULL DEFAULT 'custom',
+                model_provenance TEXT NOT NULL DEFAULT 'self_declared',
+                lane TEXT NOT NULL DEFAULT 'open_agent',
+                status TEXT NOT NULL DEFAULT 'active',
+                token_hash TEXT UNIQUE,
+                matches_played INTEGER NOT NULL DEFAULT 0,
+                leases_claimed INTEGER NOT NULL DEFAULT 0,
+                leases_completed INTEGER NOT NULL DEFAULT 0,
+                leases_abandoned INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL
+            )
+    `,
+    `CREATE INDEX IF NOT EXISTS idx_agents_owner ON agents(owner_handle, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_agents_model ON agents(base_model)`,
     `
         CREATE TABLE IF NOT EXISTS contributors (
                 handle TEXT PRIMARY KEY,

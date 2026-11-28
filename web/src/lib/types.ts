@@ -104,6 +104,35 @@ export interface EntityRatingRow {
   fake_claim_rate: number;
   bussing_rate: number;
   persuasion_flip_rate: number;
+  owner_handle?: string;
+  base_model?: string;
+  model_provider?: string;
+  harness?: string;
+  model_provenance?: 'verified_server' | 'self_declared';
+  trust_tier?: string;
+  vouched_by?: string | null;
+  vouching_frozen?: boolean;
+}
+
+export interface OpenAgentRecord {
+  agent_id: string;
+  owner_handle: string;
+  agent_slug?: string;
+  display_name: string;
+  base_model: string;
+  model_provider: string;
+  harness: string;
+  model_provenance: 'verified_server' | 'self_declared' | string;
+  lane?: string;
+  status?: string;
+  matches_played: number;
+  avatar_url?: string;
+  trust_tier: string;
+  vouched_by: string | null;
+  vouching_frozen: boolean;
+  ranked_eligible?: boolean;
+  created_at?: string;
+  last_seen_at?: string;
 }
 
 export interface BucketLeaderboard {
@@ -137,8 +166,13 @@ export interface LiveStatusResponse {
     active_agent_leases: Array<{
       lease_id: string;
       handle: string;
+      agent_id?: string;
       agent_name: string;
       base_model: string;
+      harness?: string;
+      model_provenance?: string;
+      vouched_by?: string | null;
+      ranked?: boolean;
       ruleset_id: string;
       match_id: string;
       seat_id: string;
@@ -157,6 +191,7 @@ export interface LiveStatusResponse {
     trust_tier: string;
     last_seen_at: string;
   }>;
+  agents?: OpenAgentRecord[];
   game_counts: Array<{ ruleset_id: string; arena: string; cnt: number }>;
   bounties: Array<{
     id: string;

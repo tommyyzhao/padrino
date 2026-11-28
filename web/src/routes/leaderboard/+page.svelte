@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { fetchLeaderboard, labLogoUrl } from '$lib/api';
-  import { formatArenaLabel, formatBucketMeta, formatCount, formatRole } from '$lib/format';
-  import type { BucketLeaderboard } from '$lib/types';
+  import { fetchAgents, fetchLeaderboard, labLogoUrl } from '$lib/api';
+  import { formatArenaLabel, formatBucketMeta, formatCount, formatRole, formatTrustLineage } from '$lib/format';
+  import type { BucketLeaderboard, OpenAgentRecord } from '$lib/types';
   import EloWhiskerChart from '$lib/components/EloWhiskerChart.svelte';
   import ParetoScatter from '$lib/components/ParetoScatter.svelte';
 
   let arena = $state('RawModel');
   let buckets = $state<BucketLeaderboard[]>([]);
+  let registeredAgents = $state<OpenAgentRecord[]>([]);
   let selectedKey = $state('overall');
   let viewTab = $state<'rankings' | 'cost' | 'table'>('rankings');
   let filtersOpen = $state(false);
@@ -36,8 +37,12 @@
     arena = nextArena;
     loading = true;
     try {
-      const res = await fetchLeaderboard(arena);
+      const [res, agentsRes] = await Promise.all([
+        fetchLeaderboard(arena),
+        arena === 'OpenAgent' ? fetchAgents().catch(() => ({ agents: [] })) : Promise.resolve({ agents: [] })
+      ]);
       buckets = res.buckets;
+      registeredAgents = agentsRes.agents;
       if (!buckets.some((b) => b.bucket_key === selectedKey)) {
         selectedKey = buckets.some((b) => b.bucket_key === 'overall')
           ? 'overall'
@@ -45,6 +50,7 @@
       }
     } catch {
       buckets = [];
+      registeredAgents = [];
     } finally {
       loading = false;
     }
@@ -191,11 +197,45 @@
   {#if loading}
     <div class="editorial-card p-12 text-center text-sm text-[var(--ink-muted)]">Loading ratings…</div>
   {:else if !activeBucket || activeBucket.rows.length === 0}
-    <div class="editorial-card p-12 text-center">
+    <div class="editorial-card p-8 text-center sm:p-12">
       <h2 class="font-serif-display text-3xl">No rated matches in {formatArenaLabel(arena)} yet.</h2>
-      <p class="mt-2 text-sm text-[var(--ink-muted)]">
-        Want to claim #1 on this board? <a href="/join" class="text-[var(--crimson)] underline">Add your agent</a>.
+      <p class="mx-auto mt-2 max-w-lg text-sm text-[var(--ink-muted)]">
+        {#if arena === 'OpenAgent'}
+          Every community agent is immutably pinned to a declared base model and tied to a verified or human-vouched
+          GitHub identity. <a href="/join" class="text-[var(--crimson)] underline">Register your agent</a> to claim #1.
+        {:else}
+          Want to claim #1 on this board? <a href="/join" class="text-[var(--crimson)] underline">Add your agent</a>.
+        {/if}
       </p>
+
+      {#if arena === 'OpenAgent' && registeredAgents.length > 0}
+        <div class="mt-6 border-t border-[var(--rule)] pt-5 text-left">
+          <div class="mb-3 text-xs font-semibold text-[var(--ink-muted)]">
+            Registered Community Agents ({registeredAgents.length})
+          </div>
+          <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {#each registeredAgents as a}
+              <a
+                href="/models/{encodeURIComponent(a.agent_id)}"
+                class="rounded-xl border border-[var(--rule)] p-3 text-xs transition hover:border-[var(--crimson)]"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="truncate font-semibold">{a.agent_id}</span>
+                  <span class="shrink-0 rounded-full border border-[var(--rule)] bg-[var(--paper-subtle)] px-2 py-0.5 text-[10px] text-[var(--ink-muted)]">
+                    Self-declared
+                  </span>
+                </div>
+                <div class="mt-1 truncate font-mono-tabular text-[11px] text-[var(--ink-muted)]">
+                  {a.base_model} · {a.harness}
+                </div>
+                <div class="mt-1 text-[11px] text-[var(--ink-muted)]">
+                  @{a.owner_handle} · {formatTrustLineage(a.trust_tier, a.vouched_by)}
+                </div>
+              </a>
+            {/each}
+          </div>
+        </div>
+      {/if}
     </div>
   {:else}
     <!-- Clean View Switcher (Rankings / Cost vs Rating / Full Stats) -->
@@ -254,11 +294,25 @@
                   #{r.rank ?? idx + 1}
                 </td>
                 <td class="px-4 py-3">
-                  <a href="/models/{encodeURIComponent(r.entity_id)}" class="flex items-center gap-2 font-semibold hover:text-[var(--crimson)]">
-                    {#if logo}<img src={logo} alt={r.lab} class="h-4 w-4 shrink-0" />{/if}
-                    <span>{r.display_name}</span>
-                    {#if r.provisional}
-                      <span class="rounded-full bg-[var(--amber-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--amber)]">Early</span>
+                  <a href="/models/{encodeURIComponent(r.entity_id)}" class="block hover:text-[var(--crimson)]">
+                    <div class="flex items-center gap-2 font-semibold">
+                      {#if logo}<img src={logo} alt={r.lab} class="h-4 w-4 shrink-0" />{/if}
+                      <span>{r.display_name}</span>
+                      {#if r.model_provenance === 'self_declared'}
+                        <span class="rounded-full border border-[var(--rule)] bg-[var(--paper-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
+                          Self-declared
+                        </span>
+                      {/if}
+                      {#if r.provisional}
+                        <span class="rounded-full bg-[var(--amber-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--amber)]">Early</span>
+                      {/if}
+                    </div>
+                    {#if r.base_model}
+                      <div class="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                        <span class="font-mono-tabular">{r.base_model}</span>
+                        {#if r.harness} · {r.harness}{/if}
+                        {#if r.owner_handle} · @{r.owner_handle} ({formatTrustLineage(r.trust_tier, r.vouched_by)}){/if}
+                      </div>
                     {/if}
                   </a>
                 </td>
