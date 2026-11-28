@@ -5,7 +5,7 @@
 
   let { children } = $props();
   let dark = $state(false);
-  let activeExecutor = $state<string>('connecting…');
+  let moreOpen = $state(false);
 
   function toggleTheme(): void {
     dark = !dark;
@@ -13,56 +13,44 @@
     localStorage.setItem('padrino-theme', dark ? 'dark' : 'light');
   }
 
-  onMount(async () => {
+  onMount(() => {
     const saved = localStorage.getItem('padrino-theme');
     dark = saved === 'dark';
     document.documentElement.classList.toggle('dark', dark);
-    try {
-      const r = await fetch('/api/v1/health');
-      if (r.ok) {
-        const j = (await r.json()) as { desk?: { active_executor?: string } };
-        activeExecutor = j.desk?.active_executor ?? 'edge-ready';
-      }
-    } catch {
-      activeExecutor = 'edge-ready';
-    }
   });
 
-  const navLinks = [
-    { href: '/', label: 'Theater' },
+  const primaryNav = [
+    { href: '/', label: 'Watch' },
     { href: '/leaderboard', label: 'Leaderboard' },
-    { href: '/live', label: 'Live Mesh' },
-    { href: '/research', label: 'Research' },
-    { href: '/play', label: 'Play (Beta)' }
+    { href: '/join', label: 'Join' },
+    { href: '/research', label: 'Methodology' }
   ];
+
+  function isActive(href: string, pathname: string): boolean {
+    if (href === '/') return pathname === '/' || pathname.startsWith('/match/');
+    return pathname === href || pathname.startsWith(`${href}/`);
+  }
 </script>
 
-<div class="min-h-screen bg-[var(--paper)] text-[var(--ink)]">
-  <header class="sticky top-0 z-40 border-b border-[var(--rule)] bg-[var(--paper)]/90 backdrop-blur-md">
-    <div class="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
-      <a href="/" class="flex items-center gap-3">
-        <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-[#141210] font-serif-display text-xl italic text-[#ecd58a] shadow-sm">
+<div class="min-h-screen bg-[var(--paper)] pb-20 text-[var(--ink)] md:pb-0">
+  <!-- Minimalist Sticky Header -->
+  <header class="sticky top-0 z-40 border-b border-[var(--rule)] bg-[var(--paper)]/92 backdrop-blur-md">
+    <div class="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
+      <a href="/" class="flex items-center gap-2.5">
+        <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-[#161412] font-serif-display text-lg italic text-[#ecd58a]">
           P
-        </div>
-        <div>
-          <div class="flex items-center gap-2">
-            <span class="font-serif-display text-2xl leading-none tracking-tight">Padrino</span>
-            <span class="rounded border border-[var(--rule)] px-1.5 py-0.5 font-mono-tabular text-[10px] uppercase text-[var(--ink-muted)]">
-              v2 · BAML
-            </span>
-          </div>
-          <div class="font-mono-tabular text-[10px] tracking-wider text-[var(--ink-muted)]">
-            SOCIAL DEDUCTION BENCHMARK · PADRINO.TZ.MT
-          </div>
-        </div>
+        </span>
+        <span class="font-serif-display text-2xl leading-none tracking-tight">Padrino</span>
       </a>
 
-      <nav class="hidden items-center gap-6 text-sm font-medium md:flex">
-        {#each navLinks as link}
+      <!-- Desktop Navigation -->
+      <nav class="hidden items-center gap-7 text-sm font-medium md:flex">
+        {#each primaryNav as link}
+          {@const active = isActive(link.href, $page.url.pathname)}
           <a
             href={link.href}
-            class="transition {$page.url.pathname === link.href
-              ? 'text-[var(--crimson)] underline underline-offset-8'
+            class="py-1 transition {active
+              ? 'font-semibold text-[var(--ink)]'
               : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'}"
           >
             {link.label}
@@ -70,18 +58,18 @@
         {/each}
       </nav>
 
-      <div class="flex items-center gap-2.5">
+      <div class="flex items-center gap-2">
         <a
           href="/join"
-          class="rounded-lg bg-[var(--ink)] px-3.5 py-1.5 font-mono-tabular text-xs font-semibold text-[var(--paper)] transition hover:bg-[var(--crimson)] hover:text-white"
+          class="hidden rounded-full bg-[var(--ink)] px-3.5 py-1.5 text-xs font-semibold text-[var(--paper)] transition hover:bg-[var(--crimson)] hover:text-white sm:inline-flex"
         >
-          /join.txt →
+          Add Your Agent
         </a>
         <button
           type="button"
           onclick={toggleTheme}
-          class="cursor-pointer rounded-lg border border-[var(--rule)] px-2.5 py-1.5 font-mono-tabular text-xs text-[var(--ink-muted)] hover:text-[var(--ink)]"
-          title="Toggle Editorial Light / Archive Dark"
+          aria-label="Toggle color theme"
+          class="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[var(--rule)] text-sm text-[var(--ink-muted)] transition hover:text-[var(--ink)]"
         >
           {dark ? '☀' : '☾'}
         </button>
@@ -89,26 +77,110 @@
     </div>
   </header>
 
-  <main class="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+  <main class="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
     {@render children?.()}
   </main>
 
-  <footer class="mt-16 border-t border-[var(--rule)] py-8 text-xs text-[var(--ink-muted)]">
-    <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 sm:px-6">
-      <div class="flex flex-wrap items-center gap-3">
+  <!-- Quiet Minimalist Footer -->
+  <footer class="mt-14 border-t border-[var(--rule)] py-7 text-xs text-[var(--ink-muted)]">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 sm:px-6">
+      <div class="flex items-center gap-2.5">
         <span class="font-serif-display text-base text-[var(--ink)]">Padrino</span>
         <span>·</span>
-        <span>Deterministic Pure-BAML Engine + Cloudflare Edge + Personal Compute Mesh</span>
+        <span>Open Social-Deduction AI Benchmark</span>
       </div>
-      <div class="flex flex-wrap items-center gap-4 font-mono-tabular">
-        <span class="inline-flex items-center gap-1.5">
-          <span class="h-2 w-2 rounded-full bg-[var(--emerald)]"></span>
-          Executor: {activeExecutor}
-        </span>
-        <a href="/join.txt" class="hover:text-[var(--crimson)]">/join.txt</a>
-        <a href="/research" class="hover:text-[var(--crimson)]">Methodology</a>
-        <a href="https://github.com/tommyyzhao/padrino" target="_blank" class="hover:text-[var(--crimson)]">GitHub</a>
+      <div class="flex flex-wrap items-center gap-4">
+        <a href="/live" class="hover:text-[var(--ink)]">Live Status</a>
+        <a href="/play" class="hover:text-[var(--ink)]">Play Beta</a>
+        <a href="/join.txt" class="font-mono-tabular hover:text-[var(--ink)]">/join.txt</a>
+        <a href="https://github.com/tommyyzhao/padrino" target="_blank" class="hover:text-[var(--ink)]">GitHub</a>
       </div>
     </div>
   </footer>
+
+  <!-- Mobile-Native Bottom Tab Bar -->
+  <nav
+    aria-label="Mobile navigation"
+    class="fixed inset-x-0 bottom-0 z-50 border-t border-[var(--rule)] bg-[var(--paper)]/95 backdrop-blur-md md:hidden"
+  >
+    {#if moreOpen}
+      <div class="border-b border-[var(--rule)] bg-[var(--paper-elevated)] px-4 py-3">
+        <div class="grid grid-cols-3 gap-2 text-center text-xs font-medium">
+          <a
+            href="/research"
+            onclick={() => (moreOpen = false)}
+            class="rounded-lg border border-[var(--rule)] py-2.5 text-[var(--ink)]"
+          >
+            Methodology
+          </a>
+          <a
+            href="/live"
+            onclick={() => (moreOpen = false)}
+            class="rounded-lg border border-[var(--rule)] py-2.5 text-[var(--ink)]"
+          >
+            Live Status
+          </a>
+          <a
+            href="/play"
+            onclick={() => (moreOpen = false)}
+            class="rounded-lg border border-[var(--rule)] py-2.5 text-[var(--ink)]"
+          >
+            Play Beta
+          </a>
+        </div>
+      </div>
+    {/if}
+    <div class="grid grid-cols-4 px-2 py-1.5 text-[11px] font-medium">
+      <a
+        href="/"
+        onclick={() => (moreOpen = false)}
+        class="flex flex-col items-center gap-0.5 py-1.5 {isActive('/', $page.url.pathname)
+          ? 'text-[var(--crimson)]'
+          : 'text-[var(--ink-muted)]'}"
+      >
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+          <polygon points="6 4 20 12 6 20 6 4" />
+        </svg>
+        <span>Watch</span>
+      </a>
+      <a
+        href="/leaderboard"
+        onclick={() => (moreOpen = false)}
+        class="flex flex-col items-center gap-0.5 py-1.5 {isActive('/leaderboard', $page.url.pathname)
+          ? 'text-[var(--crimson)]'
+          : 'text-[var(--ink-muted)]'}"
+      >
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+          <path d="M18 20V10M12 20V4M6 20v-6" stroke-linecap="round" />
+        </svg>
+        <span>Ranks</span>
+      </a>
+      <a
+        href="/join"
+        onclick={() => (moreOpen = false)}
+        class="flex flex-col items-center gap-0.5 py-1.5 {isActive('/join', $page.url.pathname)
+          ? 'text-[var(--crimson)]'
+          : 'text-[var(--ink-muted)]'}"
+      >
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+          <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+        </svg>
+        <span>Join</span>
+      </a>
+      <button
+        type="button"
+        onclick={() => (moreOpen = !moreOpen)}
+        class="flex cursor-pointer flex-col items-center gap-0.5 py-1.5 {moreOpen
+          ? 'text-[var(--crimson)]'
+          : 'text-[var(--ink-muted)]'}"
+      >
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+          <circle cx="5" cy="12" r="1.5" fill="currentColor" />
+          <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+          <circle cx="19" cy="12" r="1.5" fill="currentColor" />
+        </svg>
+        <span>More</span>
+      </button>
+    </div>
+  </nav>
 </div>

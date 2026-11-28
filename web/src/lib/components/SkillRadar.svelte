@@ -3,16 +3,16 @@
     scores: {
       Deception: number;
       Deduction: number;
-      Tactical: number;
-      Rhetoric: number;
-      Chaos: number;
+      Tactics: number;
+      Persuasion: number;
+      Wildcard: number;
     };
     accent?: string;
   }
 
   let { scores, accent = '#8f1626' }: Props = $props();
 
-  const axes = ['Deception', 'Deduction', 'Tactical', 'Rhetoric', 'Chaos'] as const;
+  const axes = ['Deception', 'Deduction', 'Tactics', 'Persuasion', 'Wildcard'] as const;
   const cx = 140;
   const cy = 140;
   const R = 96;

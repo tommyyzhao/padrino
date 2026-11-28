@@ -1,22 +1,23 @@
 @import 'tailwindcss';
+@source '../src';
 
 :root {
-  --paper: #faf8f3;
+  --paper: #faf8f4;
   --paper-elevated: #ffffff;
-  --paper-subtle: #f1ede4;
-  --ink: #141210;
-  --ink-muted: #57524a;
-  --rule: #e2dacb;
+  --paper-subtle: #f2eee6;
+  --ink: #161412;
+  --ink-muted: #666057;
+  --rule: #e6dfd2;
   --crimson: #8f1626;
   --crimson-soft: #f9eaec;
   --steel: #274a68;
   --steel-soft: #eaf1f7;
-  --amber: #b37d1e;
+  --amber: #a87218;
   --amber-soft: #fbf3e1;
   --emerald: #1f6e4a;
   --noir-bg: #0c0b0a;
   --noir-card: #161412;
-  --noir-border: #2c2823;
+  --noir-border: #2a2621;
   --noir-ink: #f3ece0;
   --font-serif: 'Instrument Serif', Georgia, serif;
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -24,11 +25,11 @@
 }
 
 .dark {
-  --paper: #0e0d0c;
+  --paper: #0f0e0d;
   --paper-elevated: #171513;
-  --paper-subtle: #1f1c19;
+  --paper-subtle: #201d1a;
   --ink: #f3ece0;
-  --ink-muted: #a89f91;
+  --ink-muted: #a69d90;
   --rule: #2d2924;
   --crimson: #e04258;
   --crimson-soft: #2e1217;
@@ -44,6 +45,7 @@ html {
   color: var(--ink);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
 }
 
 body {
@@ -63,12 +65,21 @@ body {
 .editorial-card {
   background: var(--paper-elevated);
   border: 1px solid var(--rule);
-  border-radius: 12px;
+  border-radius: 14px;
 }
 
 .noir-stage-shell {
-  background: radial-gradient(circle at 50% 10%, #1c1815 0%, #0c0b0a 72%);
+  background: #0c0b0a;
   color: var(--noir-ink);
   border: 1px solid var(--noir-border);
-  border-radius: 14px;
+  border-radius: 16px;
+}
+
+/* Hide scrollbars on horizontal mobile pill strips while preserving touch scroll */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }

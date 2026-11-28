@@ -1,19 +1,22 @@
 // Browser-native Hybrid Noir Audio Engine:
-//   1. Procedural WebAudio SFX & noir rain bed (zero external files, works on 100% of matches)
-//   2. Real R2-cached Gemini TTS audio clip player with live AnalyserNode VU level
-//   3. Optional browser SpeechSynthesis fallback when a match has not yet synthesized R2 voices
+//   1. Procedural WebAudio SFX & subtle noir room bed (zero external files)
+//   2. Real R2-cached Gemini TTS audio clip player with playback-speed support
+//   3. Built-in browser SpeechSynthesis voice narration ON by default when a line has no R2 clip
 
 export class NoirAudioEngine {
   private ctx: AudioContext | null = null;
   private currentAudio: HTMLAudioElement | null = null;
   private ambientGain: GainNode | null = null;
   private muted = false;
-  private speechFallback = false;
+  private speechFallback = true;
+  private playbackRate = 1.0;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (Ctx) this.ctx = new Ctx();
     }
     if (this.ctx && this.ctx.state === 'suspended') {
@@ -26,7 +29,7 @@ export class NoirAudioEngine {
     this.muted = m;
     if (this.currentAudio) this.currentAudio.muted = m;
     if (this.ambientGain && this.ctx) {
-      this.ambientGain.gain.setTargetAtTime(m ? 0 : 0.03, this.ctx.currentTime, 0.15);
+      this.ambientGain.gain.setTargetAtTime(m ? 0 : 0.022, this.ctx.currentTime, 0.15);
     }
     if (m && typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -40,14 +43,22 @@ export class NoirAudioEngine {
     }
   }
 
+  setPlaybackRate(rate: number): void {
+    this.playbackRate = Math.max(0.5, Math.min(2.5, rate));
+    if (this.currentAudio) {
+      this.currentAudio.playbackRate = this.playbackRate;
+    }
+  }
+
   startAmbientBed(): void {
     const ctx = this.ensureContext();
     if (!ctx || this.ambientGain) return;
-    // Soft filtered pink-ish noir room rain bed
     const bufferSize = ctx.sampleRate * 2;
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const data = buffer.getChannelData(0);
-    let b0 = 0, b1 = 0, b2 = 0;
+    let b0 = 0,
+      b1 = 0,
+      b2 = 0;
     for (let i = 0; i < bufferSize; i++) {
       const white = Math.random() * 2 - 1;
       b0 = 0.997 * b0 + white * 0.029;
@@ -61,10 +72,10 @@ export class NoirAudioEngine {
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.value = 650;
+    filter.frequency.value = 600;
 
     const gain = ctx.createGain();
-    gain.gain.value = this.muted ? 0 : 0.028;
+    gain.gain.value = this.muted ? 0 : 0.02;
 
     noise.connect(filter);
     filter.connect(gain);
@@ -79,15 +90,14 @@ export class NoirAudioEngine {
     if (!ctx) return;
     const t = ctx.currentTime;
 
-    if (kind === 'gavel' || kind === 'verdict' as never) {
-      // Resonant wooden courtroom gavel double-strike
+    if (kind === 'gavel') {
       for (const offset of [0, 0.22]) {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = 'triangle';
         osc.frequency.setValueAtTime(160, t + offset);
         osc.frequency.exponentialRampToValueAtTime(52, t + offset + 0.14);
-        gain.gain.setValueAtTime(0.28, t + offset);
+        gain.gain.setValueAtTime(0.24, t + offset);
         gain.gain.exponentialRampToValueAtTime(0.001, t + offset + 0.18);
         osc.connect(gain);
         gain.connect(ctx.destination);
@@ -98,7 +108,6 @@ export class NoirAudioEngine {
     }
 
     if (kind === 'death') {
-      // Low dramatic noir bass sting + muted thud
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sawtooth';
@@ -107,7 +116,7 @@ export class NoirAudioEngine {
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
       lp.frequency.setValueAtTime(320, t);
-      gain.gain.setValueAtTime(0.24, t);
+      gain.gain.setValueAtTime(0.2, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.7);
       osc.connect(lp);
       lp.connect(gain);
@@ -118,13 +127,12 @@ export class NoirAudioEngine {
     }
 
     if (kind === 'whisper') {
-      // Subtle high conspiratorial chime
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(1040, t);
       osc.frequency.exponentialRampToValueAtTime(780, t + 0.16);
-      gain.gain.setValueAtTime(0.06, t);
+      gain.gain.setValueAtTime(0.05, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
       osc.connect(gain);
       gain.connect(ctx.destination);
@@ -134,12 +142,11 @@ export class NoirAudioEngine {
     }
 
     if (kind === 'vote' || kind === 'will') {
-      // Crisp ballot / paper tick
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(kind === 'vote' ? 420 : 620, t);
-      gain.gain.setValueAtTime(0.08, t);
+      gain.gain.setValueAtTime(0.06, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
       osc.connect(gain);
       gain.connect(ctx.destination);
@@ -148,17 +155,16 @@ export class NoirAudioEngine {
       return;
     }
 
-    // Phase bell
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(220, t);
-    gain.gain.setValueAtTime(0.11, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+    gain.gain.setValueAtTime(0.09, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(t);
-    osc.stop(t + 0.46);
+    osc.stop(t + 0.42);
   }
 
   stopVoice(): void {
@@ -172,6 +178,8 @@ export class NoirAudioEngine {
     }
   }
 
+  // Plays either an R2 Gemini voice clip or synthesized browser voice.
+  // Calls onEnded when playback finishes (or fails) so the player can advance smoothly.
   async playVoiceClip(
     audioUrl: string | undefined,
     fallbackText: string,
@@ -185,27 +193,43 @@ export class NoirAudioEngine {
       return new Promise((resolve) => {
         const a = new Audio(audioUrl);
         a.crossOrigin = 'anonymous';
+        a.playbackRate = this.playbackRate;
         this.currentAudio = a;
-        a.onended = () => {
+        let finished = false;
+        const done = (ok: boolean) => {
+          if (finished) return;
+          finished = true;
           if (this.currentAudio === a) this.currentAudio = null;
           onEnded?.();
-          resolve(true);
+          resolve(ok);
         };
-        a.onerror = () => {
-          if (this.currentAudio === a) this.currentAudio = null;
-          resolve(false);
-        };
-        void a.play().catch(() => resolve(false));
+        a.onended = () => done(true);
+        a.onerror = () => done(false);
+        void a.play().catch(() => done(false));
       });
     }
 
-    if (this.speechFallback && fallbackText.trim().length > 0 && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      const utt = new SpeechSynthesisUtterance(fallbackText);
-      utt.rate = 1.06;
-      utt.pitch = 0.88 + (seatIndex % 5) * 0.07;
-      utt.onend = () => onEnded?.();
-      window.speechSynthesis.speak(utt);
-      return true;
+    if (
+      this.speechFallback &&
+      fallbackText.trim().length > 0 &&
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window
+    ) {
+      return new Promise((resolve) => {
+        const utt = new SpeechSynthesisUtterance(fallbackText);
+        utt.rate = Math.min(2.2, 1.05 * this.playbackRate);
+        utt.pitch = 0.86 + (seatIndex % 5) * 0.07;
+        let finished = false;
+        const done = (ok: boolean) => {
+          if (finished) return;
+          finished = true;
+          onEnded?.();
+          resolve(ok);
+        };
+        utt.onend = () => done(true);
+        utt.onerror = () => done(false);
+        window.speechSynthesis.speak(utt);
+      });
     }
     return false;
   }

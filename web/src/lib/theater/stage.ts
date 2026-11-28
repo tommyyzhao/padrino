@@ -1,9 +1,9 @@
 // Browser-native 60fps Deterministic Noir Cinema Stage Renderer (Canvas2D).
-// Directly extends Padrino's film-noir visual language (team-shaped dossiers, hatched vs solid role bands,
-// amber vote/whisper twine, lab badges, Jailor split-screen, Last Will flips) for BOTH Classic 7 and Full Salem 15.
+// Renders Classic 7 (horseshoe) and Full Salem 15 (double council) with zero raw enum jargon.
 
 import type { CastMember, TheaterBeat, TheaterTimeline } from '../types';
 import { LAB_COLOR_MAP } from '../api';
+import { formatFaction, formatPhase, formatReason, formatRole, formatRuleset } from '../format';
 
 export const STAGE_W = 1920;
 export const STAGE_H = 1080;
@@ -37,37 +37,35 @@ export interface StageStateSnapshot {
 
 const PALETTE = {
   MAFIA: '#B3122E',
-  MAFIA_PAPER: '#6E101E',
+  MAFIA_PAPER: '#5F111D',
   MAFIA_INK: '#F6E9DC',
-  TOWN: '#3F607B',
-  TOWN_PAPER: '#D9D5C9',
+  TOWN: '#3A5E7A',
+  TOWN_PAPER: '#DDD8CC',
   TOWN_INK: '#15140F',
   NEUTRAL: '#B58428',
   NEUTRAL_PAPER: '#3A2C12',
   NEUTRAL_INK: '#F9EED7',
-  UNKNOWN_PAPER: '#23201C',
+  UNKNOWN_PAPER: '#221F1B',
   UNKNOWN_INK: '#E8E1D4',
   TWINE: '#ECD58A',
   CREAM: '#F3ECE0',
   BG_DAY: '#141210',
-  BG_NIGHT: '#08090E',
+  BG_NIGHT: '#080A10',
   BG_TRIAL: '#181010'
 };
 
-// Computes non-overlapping dossier card coordinates for 7-seat Classic horseshoe OR 15-seat Salem council.
 export function computeSeatLayout(cast: CastMember[]): SeatBox[] {
   const n = cast.length;
   if (n <= 8) {
-    // Classic 7 symmetrical horseshoe arch with guaranteed >= 30px horizontal separation
     const w = 224;
     const h = 114;
     const marginX = 152;
     const spanX = STAGE_W - marginX * 2;
     return cast.map((c, idx) => {
       const frac = n === 1 ? 0.5 : idx / (n - 1);
-      const norm = frac * 2 - 1; // -1 .. +1
+      const norm = frac * 2 - 1;
       const px = marginX + frac * spanX;
-      const py = 215 + norm * norm * 255; // smooth dramatic arch
+      const py = 215 + norm * norm * 255;
       return {
         seat_id: c.seat_id,
         x: Math.round(px - w / 2),
@@ -80,11 +78,10 @@ export function computeSeatLayout(cast: CastMember[]): SeatBox[] {
     });
   }
 
-  // Full Salem 15: Two clean horizontal/curved dossier tiers (8 top, 7 middle) leaving center-bottom stage clear
   const w = 198;
   const h = 98;
-  const topCount = Math.ceil(n / 2); // 8
-  const botCount = n - topCount; // 7
+  const topCount = Math.ceil(n / 2);
+  const botCount = n - topCount;
   const boxes: SeatBox[] = [];
 
   for (let i = 0; i < n; i++) {
@@ -95,7 +92,6 @@ export function computeSeatLayout(cast: CastMember[]): SeatBox[] {
     const spanX = STAGE_W - marginX * 2;
     const stepX = rowLen > 1 ? spanX / (rowLen - 1) : 0;
     const px = marginX + rowIdx * stepX;
-    // Slight noir council bow
     const norm = rowLen > 1 ? (rowIdx / (rowLen - 1)) * 2 - 1 : 0;
     const py = isTop ? 185 + Math.abs(norm) * 34 : 375 + Math.abs(norm) * 28;
     boxes.push({
@@ -111,7 +107,6 @@ export function computeSeatLayout(cast: CastMember[]): SeatBox[] {
   return boxes;
 }
 
-// Pure layout auditor (run in Vitest!) proving 0 card overlaps and 0 out-of-bounds cards for 7 & 15 seats.
 export function auditStageLayout(cast: CastMember[]): {
   overlaps: Array<[string, string]>;
   outOfBounds: string[];
@@ -178,7 +173,7 @@ export function deriveSnapshotAtBeat(timeline: TheaterTimeline, beatIndex: numbe
         activeLastWill = {
           seat: b.target_seat,
           name: cm?.display_name ?? b.target_seat,
-          role: b.meta?.revealed_role ?? cm?.role ?? 'UNKNOWN',
+          role: formatRole(b.meta?.revealed_role ?? cm?.role ?? 'Unknown'),
           text: b.meta.last_will
         };
       }
@@ -194,7 +189,7 @@ export function deriveSnapshotAtBeat(timeline: TheaterTimeline, beatIndex: numbe
     } else if (b.kind === 'jail_chat' && b.actor_seat && b.target_seat) {
       if (i === end) {
         activeJail = {
-          jailor: b.meta?.speaker_role === 'JAILOR' ? b.actor_seat : 'JAILOR',
+          jailor: b.meta?.speaker_role === 'JAILOR' ? b.actor_seat : 'Jailor',
           prisoner: b.target_seat,
           speaker: b.actor_seat,
           text: b.text
@@ -236,7 +231,7 @@ function drawTeamShape(
     ctx.lineTo(x, y + h / 2);
     ctx.closePath();
   } else {
-    ctx.roundRect(x, y, w, h, 8);
+    ctx.roundRect(x, y, w, h, 9);
   }
 }
 
@@ -281,6 +276,123 @@ function wrapLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number
   return lines;
 }
 
+export function formatBeatCaption(
+  beat: TheaterBeat,
+  timeline: TheaterTimeline,
+  castBy: Record<string, CastMember>,
+  godMode: boolean
+): { channel: string; headline: string; body: string } {
+  const actor = beat.actor_seat ? castBy[beat.actor_seat] : null;
+  const target = beat.target_seat ? castBy[beat.target_seat] : null;
+  const isSecret = beat.visibility === 'Mafia' || beat.visibility === 'Whisper' || beat.visibility === 'Jail';
+
+  const channel =
+    beat.kind === 'mafia_chat'
+      ? 'Mafia Backroom'
+      : beat.kind === 'jail_chat'
+        ? 'Jail Interrogation'
+        : beat.kind === 'defense'
+          ? 'Defense on Trial'
+          : beat.kind === 'death'
+            ? 'Elimination'
+            : beat.kind === 'verdict'
+              ? 'Final Verdict'
+              : beat.kind === 'mayor_reveal'
+                ? 'Mayor Reveals'
+                : beat.kind === 'whisper_announce' || beat.kind === 'whisper_secret'
+                  ? 'Private Whisper'
+                  : beat.kind === 'nomination' || beat.kind === 'vote'
+                    ? 'Vote Cast'
+                    : beat.kind === 'phase'
+                      ? formatPhase(beat.phase)
+                      : 'Table Discussion';
+
+  const headline = actor ? `${actor.display_name} · ${actor.model_label}` : formatPhase(beat.phase);
+
+  if (isSecret && !godMode) {
+    return {
+      channel,
+      headline,
+      body: 'Hidden channel — enable "Show All Roles" in Settings to eavesdrop.'
+    };
+  }
+  if (beat.kind === 'verdict') {
+    return {
+      channel,
+      headline: `${formatFaction(timeline.winner_faction)} Victory`,
+      body: formatReason(timeline.reason)
+    };
+  }
+  if (beat.kind === 'death') {
+    const victimName = target?.display_name ?? beat.target_seat ?? 'A player';
+    const cause =
+      beat.meta?.cause === 'TrialExecution'
+        ? 'voted out at trial'
+        : beat.meta?.cause === 'MafiaKill'
+          ? 'eliminated by the Mafia'
+          : beat.meta?.cause === 'SerialKill'
+            ? 'eliminated by the Serial Killer'
+            : beat.meta?.cause === 'JailExecute'
+              ? 'executed by the Jailor'
+              : beat.meta?.cause === 'VigilanteShoot'
+                ? 'shot by the Vigilante'
+                : 'eliminated';
+    const flip = beat.meta?.revealed_role ? ` Role revealed: ${formatRole(beat.meta.revealed_role)}.` : '';
+    return { channel, headline: `${victimName} Eliminated`, body: `${victimName} was ${cause}.${flip}` };
+  }
+  if (beat.kind === 'phase') {
+    const descMap: Record<string, string> = {
+      Night0MafiaIntro: 'The Mafia meet in private to plan their opening bluffs.',
+      DayDiscussion: `Day ${beat.day} begins. Players debate claims and look for contradictions.`,
+      DayNomination: `Day ${beat.day} nominations open to put a suspect on trial.`,
+      DayDefense: 'The accused takes the stand to defend themselves.',
+      DayTrialVote: 'The table casts final Guilty or Innocent votes.',
+      NightJail: 'The Jailor privately interrogates a detainee under cover of night.',
+      NightMafiaChat: 'The Mafia confer in secret to choose tonight’s target.',
+      NightActions: 'Night falls as special roles act in the dark.'
+    };
+    return {
+      channel,
+      headline: `Day ${beat.day} · ${formatPhase(beat.phase)}`,
+      body: descMap[beat.phase] ?? `Transitioning to ${formatPhase(beat.phase)}.`
+    };
+  }
+  if (beat.kind === 'vote' && actor && target) {
+    const v = (beat.meta?.verdict ?? 'GUILTY').toLowerCase();
+    return {
+      channel,
+      headline,
+      body: `${actor.display_name} voted ${v} on ${target.display_name}.`
+    };
+  }
+  if (beat.kind === 'nomination' && actor && target) {
+    return {
+      channel,
+      headline,
+      body: `${actor.display_name} nominated ${target.display_name} for trial.`
+    };
+  }
+  if (beat.kind === 'mayor_reveal' && actor) {
+    return {
+      channel,
+      headline,
+      body: `${actor.display_name} revealed as the Mayor (votes now count 3×).`
+    };
+  }
+  if (beat.kind === 'whisper_announce' && actor && target) {
+    return {
+      channel,
+      headline,
+      body: `${actor.display_name} whispered privately to ${target.display_name}.`
+    };
+  }
+  return {
+    channel,
+    headline,
+    body: beat.text || formatPhase(beat.phase)
+  };
+}
+
 export function renderNoirFrame(
   ctx: CanvasRenderingContext2D,
   timeline: TheaterTimeline,
@@ -296,69 +408,73 @@ export function renderNoirFrame(
   const isNight = beat?.phase.toLowerCase().includes('night') ?? false;
   const isTrial = beat?.phase.toLowerCase().includes('trial') || beat?.phase.toLowerCase().includes('defense');
 
-  // 1. Noir atmospheric backdrop
+  // 1. Atmospheric noir gradient
   const bg = ctx.createRadialGradient(STAGE_W / 2, 260, 80, STAGE_W / 2, STAGE_H / 2, 1180);
   if (isNight) {
-    bg.addColorStop(0, '#141927');
+    bg.addColorStop(0, '#141a29');
     bg.addColorStop(1, PALETTE.BG_NIGHT);
   } else if (isTrial) {
-    bg.addColorStop(0, '#2A1417');
+    bg.addColorStop(0, '#2a1417');
     bg.addColorStop(1, PALETTE.BG_TRIAL);
   } else {
-    bg.addColorStop(0, '#211D18');
+    bg.addColorStop(0, '#211d18');
     bg.addColorStop(1, PALETTE.BG_DAY);
   }
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, STAGE_W, STAGE_H);
 
-  // Subtle noir grid / corkboard evidence lines
-  ctx.strokeStyle = 'rgba(243, 236, 224, 0.035)';
+  // Subtle vertical framing lines
+  ctx.strokeStyle = 'rgba(243, 236, 224, 0.03)';
   ctx.lineWidth = 1;
-  for (let x = 80; x < STAGE_W; x += 80) {
+  for (let x = 120; x < STAGE_W; x += 120) {
     ctx.beginPath();
     ctx.moveTo(x, 0);
     ctx.lineTo(x, STAGE_H);
     ctx.stroke();
   }
 
-  // 2. Top-left Phase Dossier Chip & Top-right Mode Badge
+  // 2. Clean Top Phase Header & Quiet Ruleset Tag
   ctx.save();
-  ctx.fillStyle = 'rgba(12, 11, 10, 0.85)';
-  ctx.strokeStyle = isNight ? '#4C6B94' : isTrial ? '#B3122E' : '#9A8446';
-  ctx.lineWidth = 2;
+  ctx.fillStyle = 'rgba(12, 11, 10, 0.76)';
+  ctx.strokeStyle = isNight ? '#4C6B94' : isTrial ? '#B3122E' : '#7E6E46';
+  ctx.lineWidth = 1.8;
   ctx.beginPath();
-  ctx.roundRect(42, 30, 420, 56, 6);
+  ctx.roundRect(42, 30, 460, 52, 10);
   ctx.fill();
   ctx.stroke();
 
   ctx.fillStyle = PALETTE.CREAM;
-  ctx.font = '700 28px "Bebas Neue", sans-serif';
-  const phaseLabel = beat ? `DAY ${beat.day}  ·  ${beat.phase.replace(/([A-Z])/g, ' $1').trim().toUpperCase()}` : 'DOSSIER READY';
-  ctx.fillText(phaseLabel, 64, 68);
+  ctx.font = '700 26px "Bebas Neue", sans-serif';
+  const phaseLabel = beat
+    ? beat.day === 0
+      ? formatPhase(beat.phase).toUpperCase()
+      : `DAY ${beat.day}  ·  ${formatPhase(beat.phase).toUpperCase()}`
+    : 'READY TO PLAY';
+  ctx.fillText(phaseLabel, 64, 65);
 
-  // Ruleset + Mode pill top-right
-  ctx.fillStyle = 'rgba(12, 11, 10, 0.85)';
-  ctx.strokeStyle = opts.godMode ? '#B3122E' : '#3F607B';
+  ctx.fillStyle = 'rgba(12, 11, 10, 0.72)';
+  ctx.strokeStyle = 'rgba(243, 236, 224, 0.14)';
   ctx.beginPath();
-  ctx.roundRect(STAGE_W - 410, 30, 368, 56, 6);
+  ctx.roundRect(STAGE_W - 372, 30, 330, 52, 10);
   ctx.fill();
   ctx.stroke();
-  ctx.fillStyle = opts.godMode ? '#FF7085' : '#9CC0DC';
-  ctx.font = '600 18px "JetBrains Mono", monospace';
+  ctx.fillStyle = opts.godMode ? '#ECD58A' : '#9CC0DC';
+  ctx.font = '600 17px "Inter", sans-serif';
+  ctx.textAlign = 'right';
   ctx.fillText(
-    `${timeline.ruleset_id.toUpperCase()}  ·  ${opts.godMode ? 'GOD MODE X-RAY' : 'FOG-OF-WAR PLAY'}`,
-    STAGE_W - 388,
-    64
+    `${formatRuleset(timeline.ruleset_id)}  ·  ${opts.godMode ? 'Roles Visible' : 'Spoiler-Free'}`,
+    STAGE_W - 64,
+    62
   );
   ctx.restore();
 
-  // 3. Vote / Nomination Amber Twine Arrows
+  // 3. Vote Twine Arrows
   for (const [voter, target] of Object.entries(snap.votes)) {
     const a = boxBy[voter];
     const b = boxBy[target];
     if (!a || !b) continue;
     ctx.save();
-    ctx.strokeStyle = 'rgba(236, 213, 138, 0.72)';
+    ctx.strokeStyle = 'rgba(236, 213, 138, 0.65)';
     ctx.lineWidth = 3;
     ctx.beginPath();
     const mx = (a.cx + b.cx) / 2;
@@ -369,7 +485,7 @@ export function renderNoirFrame(
     ctx.restore();
   }
 
-  // 4. Active Whisper Dashed Gold Arc
+  // 4. Active Whisper Arc
   if (snap.activeWhisper) {
     const a = boxBy[snap.activeWhisper.from];
     const b = boxBy[snap.activeWhisper.to];
@@ -377,25 +493,27 @@ export function renderNoirFrame(
       ctx.save();
       ctx.setLineDash([10, 8]);
       ctx.strokeStyle = '#F5C451';
-      ctx.lineWidth = 4;
+      ctx.lineWidth = 3.5;
       ctx.beginPath();
       const mx = (a.cx + b.cx) / 2;
-      const my = (a.cy + b.cy) / 2 - 70;
+      const my = (a.cy + b.cy) / 2 - 66;
       ctx.moveTo(a.cx, a.cy);
       ctx.quadraticCurveTo(mx, my, b.cx, b.cy);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = '#0C0B0A';
-      ctx.fillRect(mx - 82, my - 18, 164, 30);
+      ctx.beginPath();
+      ctx.roundRect(mx - 68, my - 16, 136, 28, 6);
+      ctx.fill();
       ctx.fillStyle = '#F5C451';
-      ctx.font = '700 16px "JetBrains Mono", monospace';
+      ctx.font = '700 14px "Inter", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('WHISPERED', mx, my + 3);
+      ctx.fillText('WHISPER', mx, my + 3);
       ctx.restore();
     }
   }
 
-  // 5. Seat Dossier Cards
+  // 5. Seat Cards
   for (const box of boxes) {
     const c = castBy[box.seat_id];
     const isAlive = snap.alive[box.seat_id] ?? true;
@@ -406,12 +524,11 @@ export function renderNoirFrame(
     const isSuspectedByViewer = !opts.godMode && opts.viewerSuspects.has(box.seat_id);
 
     ctx.save();
-    if (!isAlive) ctx.globalAlpha = 0.56;
+    if (!isAlive) ctx.globalAlpha = 0.5;
 
-    // Speaker spotlight glow (pulsed by audio level)
     if (isSpeaker) {
       ctx.shadowColor = c.faction === 'Mafia' && showRole ? '#FF3A56' : '#ECD58A';
-      ctx.shadowBlur = 24 + opts.audioLevel * 28;
+      ctx.shadowBlur = 26 + opts.audioLevel * 30;
     } else if (isTarget && beat?.kind === 'death') {
       ctx.shadowColor = '#FF2A44';
       ctx.shadowBlur = 32;
@@ -445,12 +562,12 @@ export function renderNoirFrame(
     ctx.stroke();
     ctx.shadowBlur = 0;
 
-    // Lab brand tab on left edge
+    // Lab color accent bar
     const labColor = LAB_COLOR_MAP[c.lab.toLowerCase()] ?? '#9A8446';
     ctx.fillStyle = labColor;
-    ctx.fillRect(box.x + 4, box.y + 10, 6, box.h - 20);
+    ctx.fillRect(box.x + 4, box.y + 10, 5, box.h - 20);
 
-    // Role top band (hatched = only viewer knows in God Mode; solid = table learned via death flip/Mayor)
+    // Role band
     const bandH = 26;
     if (showRole) {
       ctx.fillStyle =
@@ -461,24 +578,23 @@ export function renderNoirFrame(
             : PALETTE.NEUTRAL;
       ctx.fillRect(box.x + 12, box.y + 4, box.w - 24, bandH);
       if (!tableKnows) {
-        drawHatch(ctx, box.x + 12, box.y + 4, box.w - 24, bandH, 'rgba(0,0,0,0.28)');
+        drawHatch(ctx, box.x + 12, box.y + 4, box.w - 24, bandH, 'rgba(0,0,0,0.24)');
       }
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '700 13px "JetBrains Mono", monospace';
+      ctx.font = '700 13px "Inter", sans-serif';
       ctx.fillText(
-        `${c.role.toUpperCase()}${tableKnows ? ' ✓' : ''}`,
+        `${formatRole(c.role).toUpperCase()}${tableKnows ? ' ✓' : ''}`,
         box.x + 20,
         box.y + 22
       );
     } else {
       ctx.fillStyle = '#332E28';
       ctx.fillRect(box.x + 12, box.y + 4, box.w - 24, bandH);
-      ctx.fillStyle = '#A89F91';
-      ctx.font = '600 12px "JetBrains Mono", monospace';
-      ctx.fillText(isSuspectedByViewer ? 'MARKED SUSPECT' : 'ROLE HIDDEN', box.x + 20, box.y + 21);
+      ctx.fillStyle = isSuspectedByViewer ? '#FF8596' : '#A89F91';
+      ctx.font = '600 12px "Inter", sans-serif';
+      ctx.fillText(isSuspectedByViewer ? 'SUSPECT' : 'HIDDEN ROLE', box.x + 20, box.y + 21);
     }
 
-    // Seat name & model label
     const ink =
       effFaction === 'Town'
         ? PALETTE.TOWN_INK
@@ -490,47 +606,45 @@ export function renderNoirFrame(
 
     ctx.fillStyle = ink;
     ctx.font = `700 ${boxes.length > 8 ? 22 : 26}px "Bebas Neue", sans-serif`;
-    ctx.fillText(`${c.seat_id}  ${c.display_name.toUpperCase()}`, box.x + 18, box.y + 56);
+    ctx.fillText(c.display_name.toUpperCase(), box.x + 18, box.y + 56);
 
     ctx.fillStyle = effFaction === 'Town' ? '#3B3934' : '#C9C0B1';
     ctx.font = `500 ${boxes.length > 8 ? 12 : 14}px "Inter", sans-serif`;
     const modelShort = c.model_label.length > 20 ? `${c.model_label.slice(0, 19)}…` : c.model_label;
     ctx.fillText(modelShort, box.x + 18, box.y + (boxes.length > 8 ? 78 : 86));
 
-    // Lab logo right side
     const img = opts.logoImages[c.lab.toLowerCase()];
     if (img && img.complete && img.naturalWidth > 0) {
-      ctx.drawImage(img, box.x + box.w - 38, box.y + box.h - 38, 24, 24);
+      ctx.drawImage(img, box.x + box.w - 36, box.y + box.h - 36, 22, 22);
     }
 
-    // ELIMINATED red noir rubber stamp
     if (!isAlive) {
       ctx.save();
       ctx.translate(box.cx, box.cy);
-      ctx.rotate(-0.16);
+      ctx.rotate(-0.15);
       ctx.strokeStyle = '#E04258';
       ctx.lineWidth = 3;
-      ctx.strokeRect(-62, -16, 124, 32);
-      ctx.fillStyle = 'rgba(12, 11, 10, 0.85)';
-      ctx.fillRect(-60, -14, 120, 28);
+      ctx.strokeRect(-58, -15, 116, 30);
+      ctx.fillStyle = 'rgba(12, 11, 10, 0.88)';
+      ctx.fillRect(-56, -13, 112, 26);
       ctx.fillStyle = '#FF6074';
-      ctx.font = '700 18px "Special Elite", monospace';
+      ctx.font = '700 17px "Special Elite", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText('ELIMINATED', 0, 7);
+      ctx.fillText('OUT', 0, 6);
       ctx.restore();
     }
 
     ctx.restore();
   }
 
-  // 6. Bottom Dramatic Dialogue / Last Will / Jail / Verdict Theater Bay (y = 740..1040)
+  // 6. Cinematic Bottom Subtitle Bay (y = 744..1038)
   ctx.save();
   const bayX = 64;
-  const bayY = 744;
+  const bayY = 748;
   const bayW = STAGE_W - 128;
-  const bayH = 294;
+  const bayH = 286;
 
-  ctx.fillStyle = 'rgba(12, 11, 10, 0.92)';
+  ctx.fillStyle = 'rgba(12, 11, 10, 0.9)';
   ctx.strokeStyle =
     beat?.kind === 'mafia_chat'
       ? '#B3122E'
@@ -538,29 +652,16 @@ export function renderNoirFrame(
         ? '#5891C8'
         : beat?.kind === 'death' || beat?.kind === 'verdict'
           ? '#E04258'
-          : '#5C5243';
-  ctx.lineWidth = 2.5;
+          : 'rgba(243, 236, 224, 0.16)';
+  ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.roundRect(bayX, bayY, bayW, bayH, 10);
+  ctx.roundRect(bayX, bayY, bayW, bayH, 14);
   ctx.fill();
   ctx.stroke();
 
   if (beat) {
     const actor = beat.actor_seat ? castBy[beat.actor_seat] : null;
-    const tagText =
-      beat.kind === 'mafia_chat'
-        ? 'MAFIA BACKROOM EAVESDROP'
-        : beat.kind === 'jail_chat'
-          ? 'NIGHT JAIL INTERROGATION'
-          : beat.kind === 'defense'
-            ? 'TRIAL STAND — DEFENSE SPEECH'
-            : beat.kind === 'death'
-              ? 'ELIMINATION DOSSIER'
-              : beat.kind === 'verdict'
-                ? 'FINAL VERDICT'
-                : beat.kind === 'whisper_announce' || beat.kind === 'whisper_secret'
-                  ? 'DAYTIME WHISPER'
-                  : 'TABLE FLOOR';
+    const caption = formatBeatCaption(beat, timeline, castBy, opts.godMode);
 
     // Channel pill
     ctx.fillStyle =
@@ -568,61 +669,49 @@ export function renderNoirFrame(
         ? '#8F1626'
         : beat.kind === 'jail_chat'
           ? '#274A68'
-          : '#2C261F';
+          : '#29241E';
     ctx.beginPath();
-    ctx.roundRect(bayX + 28, bayY + 22, 310, 32, 4);
+    ctx.roundRect(bayX + 28, bayY + 24, 240, 32, 6);
     ctx.fill();
     ctx.fillStyle = PALETTE.CREAM;
-    ctx.font = '700 15px "JetBrains Mono", monospace';
-    ctx.fillText(tagText, bayX + 42, bayY + 43);
+    ctx.font = '600 15px "Inter", sans-serif';
+    ctx.fillText(caption.channel.toUpperCase(), bayX + 42, bayY + 45);
 
     // Speaker header
-    if (actor) {
-      ctx.fillStyle = '#ECD58A';
-      ctx.font = '700 32px "Bebas Neue", sans-serif';
-      const showRole = opts.godMode || snap.revealedByTable.has(actor.seat_id);
-      const roleSuffix = showRole ? `  ·  ${actor.role.toUpperCase()}` : '';
-      ctx.fillText(
-        `${actor.seat_id} ${actor.display_name.toUpperCase()}  (${actor.model_label})${roleSuffix}`,
-        bayX + 358,
-        bayY + 48
-      );
-    }
+    ctx.fillStyle = '#ECD58A';
+    ctx.font = '700 32px "Bebas Neue", sans-serif';
+    const roleSuffix =
+      actor && (opts.godMode || snap.revealedByTable.has(actor.seat_id))
+        ? `  ·  ${formatRole(actor.role).toUpperCase()}`
+        : '';
+    ctx.fillText(`${caption.headline.toUpperCase()}${roleSuffix}`, bayX + 288, bayY + 50);
 
-    // Main caption text (respects Fog-of-War masking for secret Mafia/Whisper/Jail beats!)
-    const isSecretChannel =
-      beat.visibility === 'Mafia' || beat.visibility === 'Whisper' || beat.visibility === 'Jail';
-    const displayText =
-      isSecretChannel && !opts.godMode
-        ? '[CLASSIFIED CHANNEL — SWITCH TO GOD MODE X-RAY TO EAVESDROP]'
-        : beat.kind === 'verdict'
-          ? `${timeline.winner_faction} VICTORY — ${timeline.reason.replaceAll('_', ' ')}`
-          : beat.kind === 'death'
-            ? `${castBy[beat.target_seat ?? '']?.display_name ?? beat.target_seat ?? 'A player'} was eliminated (${beat.meta?.cause ?? 'unknown'}).${beat.meta?.revealed_role ? ` Role flipped: ${beat.meta.revealed_role}.` : ''}`
-            : beat.text || `${beat.kind} · ${beat.phase}`;
-
-    ctx.fillStyle = isSecretChannel && !opts.godMode ? '#8C8275' : PALETTE.CREAM;
-    ctx.font = '400 30px "Courier Prime", Georgia, serif';
-    const lines = wrapLines(ctx, displayText, bayW - 96, 4);
+    // Readable dialogue body
+    const textWidth = snap.activeLastWill ? bayW - 600 : bayW - 72;
+    ctx.fillStyle = PALETTE.CREAM;
+    ctx.font = '400 32px "Inter", -apple-system, sans-serif';
+    const lines = wrapLines(ctx, caption.body, textWidth, 4);
     lines.forEach((ln, idx) => {
-      ctx.fillText(ln, bayX + 34, bayY + 106 + idx * 42);
+      ctx.fillText(ln, bayX + 32, bayY + 112 + idx * 44);
     });
 
-    // Optional Last Will paper slip on right of theater bay during death beats!
+    // Optional Last Will card on right during eliminations
     if (snap.activeLastWill) {
-      const wx = bayX + bayW - 540;
+      const wx = bayX + bayW - 532;
       const wy = bayY + 20;
       ctx.fillStyle = '#EFE7D4';
-      ctx.fillRect(wx, wy, 512, 250);
+      ctx.beginPath();
+      ctx.roundRect(wx, wy, 506, 246, 8);
+      ctx.fill();
       ctx.strokeStyle = '#9A8446';
       ctx.lineWidth = 2;
-      ctx.strokeRect(wx, wy, 512, 250);
+      ctx.stroke();
       ctx.fillStyle = '#8F1626';
-      ctx.font = '700 18px "Special Elite", monospace';
-      ctx.fillText(`LAST WILL OF ${snap.activeLastWill.name.toUpperCase()}`, wx + 18, wy + 34);
+      ctx.font = '700 17px "Inter", sans-serif';
+      ctx.fillText(`LAST WILL · ${snap.activeLastWill.name.toUpperCase()}`, wx + 18, wy + 34);
       ctx.fillStyle = '#1B1814';
       ctx.font = '400 19px "Courier Prime", monospace';
-      wrapLines(ctx, snap.activeLastWill.text, 476, 7).forEach((ln, i) => {
+      wrapLines(ctx, snap.activeLastWill.text, 470, 7).forEach((ln, i) => {
         ctx.fillText(ln, wx + 18, wy + 68 + i * 26);
       });
     }
