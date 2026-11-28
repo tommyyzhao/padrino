@@ -1,9 +1,0 @@
-node_modules
-.svelte-kit
-build
-.git
-.vscode
-coverage
-.env
-.env.*
-!.env.example

@@ -1,0 +1,68 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "padrino",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "padrino.tz.mt",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "../web/build",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/join.txt",
+      "/api/*",
+      "/desk/*",
+      "/ws/*",
+      "/media/*",
+      "/internal/*",
+      "/healthz"
+    ]
+  },
+  "r2_buckets": [
+    {
+      "binding": "MEDIA",
+      "bucket_name": "padrino-media"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "DESK",
+        "class_name": "DeskDO"
+      },
+      {
+        "name": "MATCH_ROOM",
+        "class_name": "MatchRoomDO"
+      },
+      {
+        "name": "BAML_CONTAINER",
+        "class_name": "PadrinoBamlContainer"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DeskDO", "MatchRoomDO", "PadrinoBamlContainer"]
+    }
+  ],
+  "containers": [
+    {
+      "class_name": "PadrinoBamlContainer",
+      "image": "../backend/Dockerfile",
+      "instance_type": "lite",
+      "max_instances": 2
+    }
+  ],
+  "vars": {
+    "PUBLIC_BASE_URL": "https://padrino.tz.mt",
+    "MESH_FAILOVER_TIMEOUT_MS": "20000"
+  }
+}

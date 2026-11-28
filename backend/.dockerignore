@@ -1,0 +1,5 @@
+dist/
+.claude/
+.agents/
+baml-old_skills/
+*.log

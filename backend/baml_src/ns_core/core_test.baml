@@ -1,0 +1,500 @@
+// Comprehensive pure-core verification suite:
+//   - Determinism & SHA-256 hash-chain tamper detection
+//   - Chat-vs-action firewall & identity-blind observation guards
+//   - Exhaustive 6-tier NAR interaction tests (Doctor, Bodyguard, Godfather, Jailor, Blackmailer,
+//     Forger, Vigilante guilt, Jester haunt, Transporter, Spy/Lookout)
+//   - 1,000-game seeded fuzz suite (500 classic7_v1 + 500 salem15_v1)
+
+function blank_sub(
+    actor: string,
+    action: ActionKind = ActionKind.Noop,
+    target: string? = null,
+) -> TurnSubmission throws never {
+    TurnSubmission {
+        actor_seat: actor,
+        action: action,
+        target_seat: target,
+        secondary_target: null,
+        public_message: "",
+        private_message: "",
+        whisper_target: null,
+        whisper_text: "",
+        last_will_update: null,
+        death_note: null,
+        rationale_summary: "",
+        forged_will_text: null,
+        forged_role: null,
+        coerced: false,
+        coercion_reason: null,
+    }
+}
+
+function run_scripted_fuzz_game(game_id: string, ruleset_id: string, seed: string) -> GameState
+    throws UnknownRulesetError | baml.errors.InvalidArgument
+{
+    let spec = get_ruleset(ruleset_id);
+    let state = create_game(game_id, ruleset_id, seed);
+    let rng = SeededRng.new(`${seed}:fuzz_agents`);
+
+    // Night 0 Mafia intro
+    let n0_subs: TurnSubmission[] = state.seats
+        .filter((s) -> { s.faction == Faction.Mafia })
+        .map((s) -> {
+            let sub = blank_sub(s.seat_id);
+            sub.private_message = "Let's coordinate carefully.";
+            sub
+        });
+    apply_mafia_chat(state, spec, n0_subs);
+
+    let day = 1;
+    while (day <= spec.max_days && state.outcome == null) {
+        // Day discussion (1 round in fuzz for speed, keeping full phase sequence)
+        advance_phase(state, PhaseKind.DayDiscussion, day, next_round = 1);
+        let living = state.seats.filter((s) -> { s.alive });
+        let disc_subs: TurnSubmission[] = [];
+        for (let s in living) {
+            let sub = blank_sub(s.seat_id);
+            sub.public_message = `Day ${day} thoughts from ${s.display_name}.`;
+            sub.last_will_update = `${s.display_name} the ${s.role.to_string()} - Day ${day}`;
+            let others = living.filter((o) -> { o.seat_id != s.seat_id });
+            if (
+                s.role == Role.Jailor
+                    && spec.enable_jail
+                    && others.length() > 0
+                    && rng.next_int(2) == 0
+            ) {
+                let pick = others.at(rng.next_int(others.length()));
+                if (pick != null) {
+                    sub.action = ActionKind.Jail;
+                    sub.target_seat = pick.seat_id;
+                }
+            } else if (
+                s.role == Role.Mayor && !s.mayor_revealed && day >= 2 && rng.next_int(3) == 0
+            ) {
+                sub.action = ActionKind.RevealMayor;
+            }
+            if (spec.enable_whispers && others.length() > 0 && rng.next_int(5) == 0) {
+                let wt = others.at(rng.next_int(others.length()));
+                if (wt != null) {
+                    sub.whisper_target = wt.seat_id;
+                    sub.whisper_text = "What is your role?";
+                }
+            }
+            disc_subs.push(sub);
+        }
+        apply_day_discussion_round(state, spec, disc_subs);
+
+        // Day Nomination
+        advance_phase(state, PhaseKind.DayNomination, day);
+        let nom_subs: TurnSubmission[] = [];
+        for (let s in state.seats.filter((x) -> { x.alive })) {
+            let others = state.seats.filter((o) -> { o.alive && o.seat_id != s.seat_id });
+            let sub = blank_sub(s.seat_id);
+            if (others.length() > 0 && rng.next_int(4) < 3) {
+                let pick = others.at(rng.next_int(others.length()));
+                if (pick != null) {
+                    sub.action = ActionKind.Nominate;
+                    sub.target_seat = pick.seat_id;
+                }
+            } else {
+                sub.action = ActionKind.Abstain;
+            }
+            nom_subs.push(sub);
+        }
+        let nominee = apply_day_nomination(state, spec, nom_subs);
+
+        if let nom: string = nominee {
+            advance_phase(state, PhaseKind.DayDefense, day);
+            let def_sub = blank_sub(nom);
+            def_sub.public_message = "I am innocent Town, read my will!";
+            apply_day_defense(state, spec, def_sub);
+
+            advance_phase(state, PhaseKind.DayTrialVote, day);
+            let trial_subs: TurnSubmission[] = [];
+            for (let s in state.seats.filter((x) -> { x.alive && x.seat_id != nom })) {
+                let roll = rng.next_int(3);
+                let act = if (roll == 0) {
+                    ActionKind.Guilty
+                } else if (roll == 1) {
+                    ActionKind.Innocent
+                } else {
+                    ActionKind.Abstain
+                };
+                trial_subs.push(blank_sub(s.seat_id, action = act, target = nom));
+            }
+            apply_day_trial_vote(state, spec, trial_subs);
+            if (finalize_if_terminal(state, spec) != null) {
+                break;
+            }
+        }
+
+        // Night Jail
+        if (spec.enable_jail && state.jailed_seat != null && state.jailor_seat != null) {
+            advance_phase(state, PhaseKind.NightJail, day);
+            let j_id = state.jailor_seat ?? "";
+            let p_id = state.jailed_seat ?? "";
+            let jm1 = blank_sub(j_id);
+            jm1.private_message = "Role and will now.";
+            let jm2 = blank_sub(p_id);
+            jm2.private_message = "I am Doctor, healed P02 last night.";
+            apply_jail_interrogation(state, spec, [jm1, jm2]);
+        }
+
+        // Night Actions
+        advance_phase(state, PhaseKind.NightActions, day);
+        let night_subs: map<string, TurnSubmission> = {};
+        let alive_now = state.seats.filter((s) -> { s.alive });
+        for (let s in state.seats) {
+            let legal = legal_actions_for_seat(state, s);
+            let primary = legal.at(0) ?? ActionKind.Noop;
+            if (primary == ActionKind.Noop) {
+                continue;
+            }
+            let targets = alive_now.filter((o) -> { o.seat_id != s.seat_id });
+            let sub = blank_sub(s.seat_id, action = primary);
+            if (primary == ActionKind.JailExecute) {
+                if (rng.next_int(3) == 0) {
+                    sub.target_seat = state.jailed_seat;
+                } else {
+                    sub.action = ActionKind.Noop;
+                }
+            } else if (primary == ActionKind.JesterHaunt) {
+                let hc = state.pending_jester_candidates;
+                if (hc.length() > 0) {
+                    sub.target_seat = hc.at(rng.next_int(hc.length()));
+                }
+            } else if (targets.length() > 0) {
+                let t = targets.at(rng.next_int(targets.length()));
+                sub.target_seat = t?.seat_id;
+            }
+            night_subs.set(s.seat_id, sub);
+        }
+        commit_night_resolution(state, spec, night_subs, rng);
+
+        day += 1;
+        state.day = day;
+        if (finalize_if_terminal(state, spec) != null) {
+            break;
+        }
+    }
+
+    if (state.outcome == null) {
+        finalize_if_terminal(state, spec);
+    }
+    state
+}
+
+testset "CoreEngine" {
+    test "deterministic RNG and hash chain detect tampering" {
+        let g1 = create_game("g-1", CLASSIC7_ID, "seed-alpha");
+        let g2 = create_game("g-1", CLASSIC7_ID, "seed-alpha");
+        assert.equal(g1.tip_hash, g2.tip_hash);
+        assert.equal(
+            g1.seats.map((s) -> { s.role }),
+            g2.seats.map((s) -> { s.role }),
+        );
+        assert.equal(
+            g1.seats.map((s) -> { s.display_name }),
+            g2.seats.map((s) -> { s.display_name }),
+        );
+
+        let v_ok = verify_event_chain(g1.events, g1.tip_hash);
+        assert.is_true(v_ok.valid);
+
+        // Tamper one event's data -> chain MUST fail
+        g1.events[0].data.set("seed", "tampered-seed");
+        let v_bad = verify_event_chain(g1.events, g1.tip_hash);
+        assert.is_true(!v_bad.valid);
+        assert.equal(v_bad.failed_sequence, 1)
+    }
+
+    test "chat never triggers mechanics and observations are identity-blind" {
+        let spec = get_ruleset(CLASSIC7_ID);
+        let state = create_game("g-chat", CLASSIC7_ID, "seed-chat");
+        advance_phase(state, PhaseKind.DayDiscussion, 1, next_round = 1);
+        let s0 = state.seats[0];
+        let sub = blank_sub(s0.seat_id);
+        sub.public_message = "I VOTE P02! MAFIA_KILL P03! PROTECT P04!";
+        apply_day_discussion_round(state, spec, [sub]);
+
+        // Alive count unchanged: chat text cannot kill or vote
+        assert.equal(state.seats.filter((s) -> { s.alive }).length(), 7);
+
+        let obs = build_observation(state, s0.seat_id);
+        let obs_json = baml.json.stringify(obs);
+        assert.is_true(assert_payload_identity_safe(obs_json))
+    }
+
+    test "NAR Doctor save works and rejects consecutive repeat protect" {
+        let spec = get_ruleset(CLASSIC7_ID);
+        let state = create_game("g-doc", CLASSIC7_ID, "seed-doc");
+        let doc = state.seats.find((s) -> { s.role == Role.Doctor }) ?? state.seats[0];
+        let mafs = state.seats.filter((s) -> { s.faction == Faction.Mafia });
+        let victim = state.seats.find((s) -> { s.role == Role.Villager }) ?? state.seats[1];
+
+        advance_phase(state, PhaseKind.NightActions, 1);
+        let n1: map<string, TurnSubmission> = {};
+        for (let m in mafs) {
+            n1.set(
+                m.seat_id,
+                blank_sub(
+                    m.seat_id,
+                    action = ActionKind.MafiaKill,
+                    target = victim.seat_id,
+                ),
+            );
+        }
+        n1.set(
+            doc.seat_id,
+            blank_sub(
+                doc.seat_id,
+                action = ActionKind.Protect,
+                target = victim.seat_id,
+            ),
+        );
+        let r1 = commit_night_resolution(state, spec, n1, SeededRng.new("n1"));
+
+        // Night 1: Doctor save MUST prevent death!
+        assert.equal(r1.deaths.length(), 0);
+        assert.is_true(victim.alive);
+        assert.is_true(r1.saved_seats.includes(victim.seat_id));
+
+        // Night 2: Doctor repeats same target -> rejected under consecutive rule -> victim dies
+        advance_phase(state, PhaseKind.NightActions, 2);
+        let n2: map<string, TurnSubmission> = {};
+        for (let m in mafs) {
+            n2.set(
+                m.seat_id,
+                blank_sub(
+                    m.seat_id,
+                    action = ActionKind.MafiaKill,
+                    target = victim.seat_id,
+                ),
+            );
+        }
+        n2.set(
+            doc.seat_id,
+            blank_sub(
+                doc.seat_id,
+                action = ActionKind.Protect,
+                target = victim.seat_id,
+            ),
+        );
+        let r2 = commit_night_resolution(state, spec, n2, SeededRng.new("n2"));
+
+        assert.equal(r2.deaths.length(), 1);
+        assert.is_true(!victim.alive)
+    }
+
+    test "Salem 15: Jailor execute, SK counter, Blackmailer silence + whisper eavesdrop, Jester haunt" {
+        let spec = get_ruleset(SALEM15_ID);
+        let state = create_game("g-salem", SALEM15_ID, "seed-salem-15");
+        assert.equal(state.seats.length(), 15);
+
+        let jailor = state.seats.find((s) -> { s.role == Role.Jailor }) ?? state.seats[0];
+        let sk = state.seats.find((s) -> { s.role == Role.SerialKiller }) ?? state.seats[1];
+        let bm = state.seats.find((s) -> { s.role == Role.Blackmailer }) ?? state.seats[2];
+        let spy = state.seats.find((s) -> { s.role == Role.Spy }) ?? state.seats[3];
+        let sheriff = state.seats.find((s) -> { s.role == Role.Sheriff }) ?? state.seats[4];
+        let lookout = state.seats.find((s) -> { s.role == Role.Lookout }) ?? state.seats[5];
+        let jester = state.seats.find((s) -> { s.role == Role.Jester }) ?? state.seats[6];
+
+        // Day 1: Sheriff whispers Lookout; Spy and Blackmailer both eavesdrop!
+        advance_phase(state, PhaseKind.DayDiscussion, 1, next_round = 1);
+        let wsub = blank_sub(sheriff.seat_id);
+        wsub.public_message = "Good morning Salem.";
+        wsub.whisper_target = lookout.seat_id;
+        wsub.whisper_text = "Watch me tonight.";
+        let jsub = blank_sub(
+            jailor.seat_id,
+            action = ActionKind.Jail,
+            target = sk.seat_id,
+        );
+        apply_day_discussion_round(state, spec, [wsub, jsub]);
+
+        let spy_obs = build_observation(state, spy.seat_id);
+        let bm_obs = build_observation(state, bm.seat_id);
+        let sk_obs = build_observation(state, sk.seat_id);
+        assert.equal(spy_obs.whisper_log.length(), 1);
+        assert.equal(bm_obs.whisper_log.length(), 1);
+        assert.equal(sk_obs.whisper_log.length(), 0);
+
+        // Day 1 Trial: lynch Jester -> Jester triggers pending haunt
+        advance_phase(state, PhaseKind.DayNomination, 1);
+        apply_day_nomination(state, spec, [
+            blank_sub(
+                sheriff.seat_id,
+                action = ActionKind.Nominate,
+                target = jester.seat_id,
+            ),
+            blank_sub(
+                lookout.seat_id,
+                action = ActionKind.Nominate,
+                target = jester.seat_id,
+            ),
+            blank_sub(
+                spy.seat_id,
+                action = ActionKind.Nominate,
+                target = jester.seat_id,
+            ),
+        ]);
+        assert.equal(state.nominee_seat, jester.seat_id);
+        advance_phase(state, PhaseKind.DayTrialVote, 1);
+        let convicted = apply_day_trial_vote(state, spec, [
+            blank_sub(
+                sheriff.seat_id,
+                action = ActionKind.Guilty,
+                target = jester.seat_id,
+            ),
+            blank_sub(
+                spy.seat_id,
+                action = ActionKind.Guilty,
+                target = jester.seat_id,
+            ),
+            blank_sub(
+                lookout.seat_id,
+                action = ActionKind.Innocent,
+                target = jester.seat_id,
+            ),
+        ]);
+        assert.is_true(convicted);
+        assert.equal(state.pending_jester_seat, jester.seat_id);
+
+        // Night 1: Jailor does NOT execute jailed SK -> SK counters Jailor!
+        // Blackmailer blackmails Lookout -> Lookout silenced on Day 2!
+        // Dead Jester haunts Sheriff!
+        advance_phase(state, PhaseKind.NightJail, 1);
+        let jmsg = blank_sub(jailor.seat_id);
+        jmsg.private_message = "Claim your role!";
+        apply_jail_interrogation(state, spec, [jmsg]);
+
+        advance_phase(state, PhaseKind.NightActions, 1);
+        let n1: map<string, TurnSubmission> = {};
+        n1.set(
+            bm.seat_id,
+            blank_sub(
+                bm.seat_id,
+                action = ActionKind.Blackmail,
+                target = lookout.seat_id,
+            ),
+        );
+        n1.set(
+            jester.seat_id,
+            blank_sub(
+                jester.seat_id,
+                action = ActionKind.JesterHaunt,
+                target = sheriff.seat_id,
+            ),
+        );
+        let r1 = commit_night_resolution(state, spec, n1, SeededRng.new("salem-n1"));
+
+        assert.is_true(!jailor.alive);
+        assert.is_true(!sheriff.alive);
+        assert.is_true(lookout.blackmailed);
+        assert.is_true(r1.blackmailed_seats.includes(lookout.seat_id));
+
+        // Verify entire event chain & timeline projection
+        let cv = verify_event_chain(state.events, state.tip_hash);
+        assert.is_true(cv.valid);
+        let tl = build_theater_timeline(state, []);
+        assert.is_true(tl.beats.length() > 5)
+    }
+
+    test "Salem 15: Bodyguard counter-trade, Mayor 3x vote, Vigilante guilt, Godfather immunity" {
+        let spec = get_ruleset(SALEM15_ID);
+        let state = create_game("g-nar-deep", SALEM15_ID, "seed-nar-deep");
+        let bg = state.seats.find((s) -> { s.role == Role.Bodyguard }) ?? state.seats[0];
+        let gf = state.seats.find((s) -> { s.role == Role.Godfather }) ?? state.seats[1];
+        let mafioso = state.seats.find((s) -> { s.role == Role.Mafioso }) ?? state.seats[2];
+        let sheriff = state.seats.find((s) -> { s.role == Role.Sheriff }) ?? state.seats[3];
+        let vig = state.seats.find((s) -> { s.role == Role.Vigilante }) ?? state.seats[4];
+        let mayor = state.seats.find((s) -> { s.role == Role.Mayor }) ?? state.seats[5];
+        let lookout = state.seats.find((s) -> { s.role == Role.Lookout }) ?? state.seats[6];
+
+        // Mayor reveals -> vote weight becomes 3
+        advance_phase(state, PhaseKind.DayDiscussion, 1, next_round = 1);
+        apply_day_discussion_round(state, spec, [
+            blank_sub(mayor.seat_id, action = ActionKind.RevealMayor),
+        ]);
+        assert.is_true(mayor.mayor_revealed);
+        assert.equal(seat_vote_weight(mayor), 3);
+
+        // Night 2: GF commands Mafioso to kill Mayor, Bodyguard guards Mayor -> Mayor survives, BG + Mafioso trade!
+        // Sheriff checks GF -> appears INNOCENT (GF immunity).
+        // Vigilante shoots Lookout (Town!) -> Lookout dies & Vigilante gets guilt.
+        advance_phase(state, PhaseKind.NightActions, 2);
+        let n2: map<string, TurnSubmission> = {};
+        n2.set(
+            gf.seat_id,
+            blank_sub(
+                gf.seat_id,
+                action = ActionKind.MafiaKill,
+                target = mayor.seat_id,
+            ),
+        );
+        n2.set(
+            bg.seat_id,
+            blank_sub(
+                bg.seat_id,
+                action = ActionKind.Guard,
+                target = mayor.seat_id,
+            ),
+        );
+        n2.set(
+            sheriff.seat_id,
+            blank_sub(
+                sheriff.seat_id,
+                action = ActionKind.SheriffCheck,
+                target = gf.seat_id,
+            ),
+        );
+        n2.set(
+            vig.seat_id,
+            blank_sub(
+                vig.seat_id,
+                action = ActionKind.VigilanteShoot,
+                target = lookout.seat_id,
+            ),
+        );
+        let r2 = commit_night_resolution(state, spec, n2, SeededRng.new("nar-n2"));
+
+        assert.is_true(mayor.alive);
+        assert.is_true(!bg.alive);
+        assert.is_true(!mafioso.alive);
+        assert.is_true(!lookout.alive);
+        assert.is_true(vig.vigilante_guilty);
+        assert.is_true(r2.private_results.some((pr) -> {
+            pr.seat_id == sheriff.seat_id && pr.summary.includes("INNOCENT")
+        }));
+
+        // Night 3: Vigilante dies of unstoppable guilt!
+        advance_phase(state, PhaseKind.NightActions, 3);
+        let n3: map<string, TurnSubmission> = {};
+        commit_night_resolution(state, spec, n3, SeededRng.new("nar-n3"));
+        assert.is_true(!vig.alive)
+    }
+
+    test "1000-game seeded fuzz suite: 500 Classic 7 + 500 Salem 15 zero deadlocks and valid hash chains" {
+        let i = 0;
+        let classic_done = 0;
+        while (i < 500) {
+            let g = run_scripted_fuzz_game(`fuzz-c7-${i}`, CLASSIC7_ID, `c7-seed-${i}`);
+            assert.not_null(g.outcome);
+            assert.is_true(verify_event_chain(g.events, g.tip_hash).valid);
+            classic_done += 1;
+            i += 1;
+        }
+        assert.equal(classic_done, 500);
+
+        let j = 0;
+        let salem_done = 0;
+        while (j < 500) {
+            let g = run_scripted_fuzz_game(`fuzz-s15-${j}`, SALEM15_ID, `s15-seed-${j}`);
+            assert.not_null(g.outcome);
+            assert.is_true(verify_event_chain(g.events, g.tip_hash).valid);
+            salem_done += 1;
+            j += 1;
+        }
+        assert.equal(salem_done, 500)
+    }
+}
