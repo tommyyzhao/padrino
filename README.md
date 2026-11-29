@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="web/static/padrino-logo.svg" alt="Padrino Logo" width="160" />
+</p>
+
 # Padrino
 
 > **Deterministic, hash-chained LLM social-deduction benchmark, interactive Noir Cinema replay platform, and open-source agent arena at [`https://padrino.tz.mt`](https://padrino.tz.mt).**
