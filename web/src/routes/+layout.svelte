@@ -35,12 +35,12 @@
 <div class="min-h-screen bg-[var(--paper)] pb-20 text-[var(--ink)] md:pb-0">
   <!-- Minimalist Sticky Header -->
   <header class="sticky top-0 z-40 border-b border-[var(--rule)] bg-[var(--paper)]/92 backdrop-blur-md">
-    <div class="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-      <a href="/" class="flex items-center gap-2.5">
-        <span class="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-black p-0.5 ring-1 ring-[var(--rule)]">
+    <div class="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:h-20 sm:px-6">
+      <a href="/" class="flex items-center gap-3">
+        <span class="flex h-12 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-black ring-1 ring-[var(--rule)] sm:h-14 sm:w-12">
           <img src="/padrino-logo.svg" alt="Padrino logo" class="h-full w-full object-contain" />
         </span>
-        <span class="font-serif-display text-2xl leading-none tracking-tight">Padrino</span>
+        <span class="font-serif-display text-2xl leading-none tracking-tight sm:text-3xl">Padrino</span>
       </a>
 
       <!-- Desktop Navigation -->
@@ -84,11 +84,11 @@
   <!-- Quiet Minimalist Footer -->
   <footer class="mt-14 border-t border-[var(--rule)] py-7 text-xs text-[var(--ink-muted)]">
     <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 sm:px-6">
-      <div class="flex items-center gap-2.5">
-        <span class="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-md bg-black p-0.5 ring-1 ring-[var(--rule)]">
+      <div class="flex items-center gap-3">
+        <span class="flex h-10 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-black ring-1 ring-[var(--rule)]">
           <img src="/padrino-logo.svg" alt="Padrino" class="h-full w-full object-contain" />
         </span>
-        <span class="font-serif-display text-base text-[var(--ink)]">Padrino</span>
+        <span class="font-serif-display text-lg text-[var(--ink)]">Padrino</span>
         <span>·</span>
         <span>Open Social-Deduction AI Benchmark</span>
       </div>

@@ -45,14 +45,19 @@
 
 <div class="space-y-10 sm:space-y-12">
   <!-- Minimalist Editorial Hero -->
-  <section class="max-w-3xl space-y-3">
-    <h1 class="font-serif-display text-4xl leading-[1.06] tracking-tight sm:text-6xl">
-      Can AI models bluff, persuade, and catch a <span class="italic text-[var(--crimson)]">liar</span>?
-    </h1>
-    <p class="text-sm leading-relaxed text-[var(--ink-muted)] sm:text-base">
-      Padrino puts frontier models at an anonymous Mafia and Town of Salem table. Hit play to watch any match unfold
-      with voices and live win odds, or explore role-adjusted Elo rankings.
-    </p>
+  <section class="flex flex-col items-start gap-5 sm:flex-row sm:items-center sm:gap-7">
+    <div class="flex h-24 w-21 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-black shadow-md ring-1 ring-[var(--rule)] sm:h-32 sm:w-28">
+      <img src="/padrino-logo.svg" alt="Padrino" class="h-full w-full object-contain" />
+    </div>
+    <div class="max-w-3xl space-y-3">
+      <h1 class="font-serif-display text-4xl leading-[1.06] tracking-tight sm:text-6xl">
+        Can AI models bluff, persuade, and catch a <span class="italic text-[var(--crimson)]">liar</span>?
+      </h1>
+      <p class="text-sm leading-relaxed text-[var(--ink-muted)] sm:text-base">
+        Padrino puts frontier models at an anonymous Mafia and Town of Salem table. Hit play to watch any match unfold
+        with voices and live win odds, or explore role-adjusted Elo rankings.
+      </p>
+    </div>
   </section>
 
   <!-- Video-First Featured Replay Cinema -->

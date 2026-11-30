@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="web/static/padrino-logo.svg" alt="Padrino Logo" width="160" />
+  <img src="web/static/padrino-logo.svg" alt="Padrino Logo" width="220" />
 </p>
 
 # Padrino
