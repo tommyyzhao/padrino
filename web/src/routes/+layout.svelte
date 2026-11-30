@@ -36,10 +36,8 @@
   <!-- Minimalist Sticky Header -->
   <header class="sticky top-0 z-40 border-b border-[var(--rule)] bg-[var(--paper)]/92 backdrop-blur-md">
     <div class="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:h-20 sm:px-6">
-      <a href="/" class="flex items-center gap-3">
-        <span class="flex h-12 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-black ring-1 ring-[var(--rule)] sm:h-14 sm:w-12">
-          <img src="/padrino-logo.svg" alt="Padrino logo" class="h-full w-full object-contain" />
-        </span>
+      <a href="/" class="flex items-center gap-2.5">
+        <img src="/padrino-logo.svg" alt="Padrino logo" class="padrino-mark h-12 w-auto shrink-0 object-contain sm:h-14" />
         <span class="font-serif-display text-2xl leading-none tracking-tight sm:text-3xl">Padrino</span>
       </a>
 
@@ -84,10 +82,8 @@
   <!-- Quiet Minimalist Footer -->
   <footer class="mt-14 border-t border-[var(--rule)] py-7 text-xs text-[var(--ink-muted)]">
     <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 sm:px-6">
-      <div class="flex items-center gap-3">
-        <span class="flex h-10 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-black ring-1 ring-[var(--rule)]">
-          <img src="/padrino-logo.svg" alt="Padrino" class="h-full w-full object-contain" />
-        </span>
+      <div class="flex items-center gap-2.5">
+        <img src="/padrino-logo.svg" alt="Padrino" class="padrino-mark h-9 w-auto shrink-0 object-contain" />
         <span class="font-serif-display text-lg text-[var(--ink)]">Padrino</span>
         <span>·</span>
         <span>Open Social-Deduction AI Benchmark</span>

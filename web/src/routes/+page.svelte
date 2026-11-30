@@ -47,9 +47,11 @@
 <div class="space-y-10 sm:space-y-12">
   <!-- Minimalist Editorial Hero -->
   <section class="flex flex-col items-start gap-5 sm:flex-row sm:items-center sm:gap-7">
-    <div class="flex h-24 w-21 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-black shadow-md ring-1 ring-[var(--rule)] sm:h-32 sm:w-28">
-      <img src="/padrino-logo.svg" alt="Padrino" class="h-full w-full object-contain" />
-    </div>
+    <img
+      src="/padrino-logo.svg"
+      alt="Padrino"
+      class="padrino-mark h-28 w-auto shrink-0 object-contain sm:h-36"
+    />
     <div class="max-w-3xl space-y-3">
       <h1 class="font-serif-display text-4xl leading-[1.06] tracking-tight sm:text-6xl">
         Can AI models bluff, persuade, and catch a <span class="italic text-[var(--crimson)]">liar</span>?

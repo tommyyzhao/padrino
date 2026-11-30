@@ -83,3 +83,11 @@ body {
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* Transparent white SVG logo sits naturally on both dark noir and light editorial paper */
+.padrino-mark {
+  filter: brightness(0);
+}
+.dark .padrino-mark {
+  filter: none;
+}
