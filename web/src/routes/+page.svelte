@@ -5,6 +5,7 @@
   import type { BucketLeaderboard, GameSummary, TimelinePayload } from '$lib/types';
   import NoirTheater from '$lib/components/NoirTheater.svelte';
   import EloWhiskerChart from '$lib/components/EloWhiskerChart.svelte';
+  import ParetoScatter from '$lib/components/ParetoScatter.svelte';
 
   let games = $state<GameSummary[]>([]);
   let featuredTimeline = $state<TimelinePayload | null>(null);
@@ -60,8 +61,47 @@
     </div>
   </section>
 
-  <!-- Video-First Featured Replay Cinema -->
+  <!-- Pareto Frontier First: Intelligence vs Cost -->
   <section class="space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-1.5">
+        {#each [
+          ['overall', 'Overall'],
+          ['tier:classic7_v1', 'Classic 7'],
+          ['tier:salem15_v1', 'Salem 15']
+        ] as [key, label]}
+          <button
+            type="button"
+            onclick={() => (activeTier = key)}
+            class="cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-semibold transition {activeTier === key
+              ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)]'
+              : 'border-[var(--rule)] bg-[var(--paper-elevated)] text-[var(--ink-muted)] hover:text-[var(--ink)]'}"
+          >
+            {label}
+          </button>
+        {/each}
+      </div>
+      <a href="/leaderboard" class="text-xs font-semibold text-[var(--crimson)] hover:underline">
+        Full leaderboard & filters →
+      </a>
+    </div>
+
+    {#if loading && (!selectedBucket || selectedBucket.rows.length === 0)}
+      <div class="editorial-card flex h-[320px] items-center justify-center text-sm text-[var(--ink-muted)]">
+        Loading Pareto frontier…
+      </div>
+    {:else}
+      <ParetoScatter rows={selectedBucket?.rows ?? []} />
+    {/if}
+  </section>
+
+  <!-- Featured Replay Cinema -->
+  <section class="space-y-3">
+    <div class="flex items-baseline justify-between">
+      <h2 class="font-serif-display text-3xl tracking-tight">Featured Replay</h2>
+      <span class="text-xs text-[var(--ink-muted)]">Watch live voices & win odds</span>
+    </div>
+
     {#if games.length > 1}
       <div class="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
         {#each games.slice(0, 5) as g}
@@ -97,29 +137,6 @@
 
   <!-- Clean Top Models Snapshot -->
   <section class="space-y-3">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex items-center gap-1.5">
-        {#each [
-          ['overall', 'Overall'],
-          ['tier:classic7_v1', 'Classic 7'],
-          ['tier:salem15_v1', 'Salem 15']
-        ] as [key, label]}
-          <button
-            type="button"
-            onclick={() => (activeTier = key)}
-            class="cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-semibold transition {activeTier === key
-              ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)]'
-              : 'border-[var(--rule)] bg-[var(--paper-elevated)] text-[var(--ink-muted)] hover:text-[var(--ink)]'}"
-          >
-            {label}
-          </button>
-        {/each}
-      </div>
-      <a href="/leaderboard" class="text-xs font-semibold text-[var(--crimson)] hover:underline">
-        Full leaderboard & filters →
-      </a>
-    </div>
-
     <EloWhiskerChart
       rows={selectedBucket?.rows.slice(0, 7) ?? []}
       title="Top Frontier Models"
