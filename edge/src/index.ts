@@ -477,6 +477,16 @@ export default {
       return jsonResp({ arena, buckets }, 200, 'public, max-age=30');
     }
 
+    if (path === '/api/v1/personas') {
+      const personas = await tursoQuery<Record<string, unknown>>(
+        env,
+        `SELECT match, sort_order, title, vibe, hat, prop, logo, color
+         FROM model_personas
+         ORDER BY sort_order ASC`
+      ).catch(() => []);
+      return jsonResp({ personas }, 200, 'public, max-age=300');
+    }
+
     if (path === '/api/v1/agents') {
       const agents = await tursoQuery<Record<string, unknown>>(
         env,

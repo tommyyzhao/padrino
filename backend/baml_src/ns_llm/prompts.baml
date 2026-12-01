@@ -13,17 +13,20 @@ class AgentTurnOutput {
     secondary_target: string? @description("Second target seat_id only for Transport, else null."),
     public_message: string?
         @description(
-            "Public table speech during DayDiscussion or DayDefense. Leave null during Night phases. Never used to parse votes or night actions.",
+            "Public table speech during DayDiscussion or DayDefense. Text-message style: 1-3 short punchy sentences, under 280 characters, one point, finish the sentence. Leave null during Night phases. Never used to parse votes or night actions.",
         ),
     private_message: string?
         @description(
-            "Private backroom speech during Night0MafiaIntro, NightMafiaChat, or NightJail interrogation. Leave null during Day.",
+            "Private backroom speech during Night0MafiaIntro, NightMafiaChat, or NightJail interrogation. Text-message style: 1-3 short punchy sentences, under 280 characters, finish the sentence. Leave null during Day.",
         ),
     whisper_target: string?
         @description(
             "Optional Day whisper target seat_id (Full Salem 15 only). Remember: the table sees THAT you whispered, not what you said (except Spy & Blackmailer).",
         ),
-    whisper_text: string? @description("Short private whisper content if whisper_target is set."),
+    whisper_text: string?
+        @description(
+            "Short private whisper if whisper_target is set. Text-message style: 1-3 short punchy sentences, under 280 characters, finish the sentence.",
+        ),
     last_will_update: string?
         @description(
             "Optional updated Last Will text (Full Salem 15 only). Flips publicly on your death unless cleaned/forged.",
@@ -61,6 +64,7 @@ function DecideMafiaTurn(
         - Stay strictly in English. Be sharp, concrete, strategic, and entertaining — cite exact seats, claims, voting history, and wills instead of generic filler.
         - Never mention models, providers, prompts, or being an AI. Refer to players by their seat names or seat IDs.
         - Choose \`action\` strictly from \`legal_actions\` in the observation below.
+        - Every spoken field (public message, defense, whisper, mafia chat, jail chat) must read like a text message at a tense table: 1 to 3 short punchy sentences, under 280 characters, one point per message, no seat-by-seat essays, and always finish the sentence.
         - Keep internal reasoning concise so your structured JSON response is fast, crisp, and never truncated.
 
         ${role("user")}

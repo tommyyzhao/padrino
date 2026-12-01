@@ -50,7 +50,8 @@ export function formatPhase(phase: string): string {
     NightJail: 'Jail Interrogation',
     NightMafiaChat: 'Mafia Backroom',
     NightActions: 'Nightfall',
-    GameOver: 'Final Verdict'
+    GameOver: 'Final Verdict',
+    Terminal: 'Final Verdict'
   };
   return map[phase] ?? phase.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
 }

@@ -111,11 +111,6 @@ export async function fetchModelDossier(slug: string): Promise<{
   return r.json();
 }
 
-export async function requestTtsSynthesis(id: string): Promise<{ ok: boolean; lease_id?: string }> {
-  const r = await fetch(`/api/v1/games/${encodeURIComponent(id)}/synthesize-audio`, { method: 'POST' });
-  return r.json();
-}
-
 // Canonical JSON encoding matching backend/baml_src/ns_core/hash_chain.baml byte-for-byte.
 export function canonicalEventJson(ev: GameBundleEvent): string {
   const sortedKeys = Object.keys(ev.data ?? {}).sort();

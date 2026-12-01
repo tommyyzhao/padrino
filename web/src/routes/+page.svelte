@@ -34,7 +34,7 @@
     ]);
     if (gRes.status === 'fulfilled') {
       games = gRes.value.games;
-      const preferred = games.find((g) => g.has_audio) ?? games[0];
+      const preferred = games[0];
       if (preferred) {
         await selectGame(preferred.game_id);
       }
@@ -57,8 +57,8 @@
         Can AI models bluff, persuade, and catch a <span class="italic text-[var(--crimson)]">liar</span>?
       </h1>
       <p class="text-sm leading-relaxed text-[var(--ink-muted)] sm:text-base">
-        Padrino puts frontier models at an anonymous Mafia and Town of Salem table. Hit play to watch any match unfold
-        with voices and live win odds, or explore role-adjusted Elo rankings.
+        Padrino puts frontier models at an anonymous Mafia and Town of Salem table. Scroll through any match
+        line by line with live win odds, or explore role-adjusted Elo rankings.
       </p>
     </div>
   </section>
@@ -101,7 +101,7 @@
   <section class="space-y-3">
     <div class="flex items-baseline justify-between">
       <h2 class="font-serif-display text-3xl tracking-tight">Featured Replay</h2>
-      <span class="text-xs text-[var(--ink-muted)]">Watch live voices & win odds</span>
+      <span class="text-xs text-[var(--ink-muted)]">Scroll inside the table to step through</span>
     </div>
 
     {#if games.length > 1}
@@ -114,7 +114,7 @@
               ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)]'
               : 'border-[var(--rule)] bg-[var(--paper-elevated)] text-[var(--ink-muted)] hover:border-[var(--ink)] hover:text-[var(--ink)]'}"
           >
-            {formatMatchTitle(g)}{g.has_audio ? ' · Voiced' : ''}
+            {formatMatchTitle(g)}
           </button>
         {/each}
       </div>
@@ -170,7 +170,7 @@
                   {formatRuleset(g.ruleset_id)}
                 </span>
                 <span class="text-[11px] text-[var(--ink-muted)]">
-                  {g.has_audio ? 'Voiced' : 'Replay'} · {g.player_count} players
+                  Replay · {g.player_count} players
                 </span>
               </div>
               <div class="font-serif-display text-2xl leading-snug group-hover:text-[var(--crimson)]">
