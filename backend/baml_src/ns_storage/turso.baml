@@ -47,6 +47,12 @@ class GameSummaryRow {
     completed_at: string,
 }
 
+const RATING_SNAPSHOT_SQL = `
+    INSERT OR REPLACE INTO rating_snapshots (
+                        arena, bucket_key, bucket_label, total_games, payload_json, computed_at
+                    ) VALUES (?,?,?,?,?,?)
+`;
+
 function sql_text(v: string) -> TursoArg throws never {
     TursoArg {
         type: "text",
@@ -278,11 +284,7 @@ class TursoClient {
         let stmts = boards.map((b) -> {
             let payload = baml.json.stringify(b);
             TursoStmt {
-                sql: `
-                    INSERT OR REPLACE INTO rating_snapshots (
-                                        arena, bucket_key, bucket_label, total_games, payload_json, computed_at
-                                    ) VALUES (?,?,?,?,?,?)
-                `,
+                sql: RATING_SNAPSHOT_SQL,
                 args: [
                     sql_text(b.arena),
                     sql_text(b.bucket_key),
@@ -296,6 +298,37 @@ class TursoClient {
         if (stmts.length() > 0) {
             self.pipeline_raw(stmts);
         }
+    }
+
+    // One snapshot row from a ready payload (the rated leaderboard file).
+    function save_rating_snapshot(
+        self,
+        arena: string,
+        bucket_key: string,
+        bucket_label: string,
+        total_games: int,
+        payload_json: string,
+        computed_at: string,
+    ) -> void
+        throws TursoError
+            | baml.errors.Io
+            | baml.errors.Timeout
+            | baml.errors.InvalidArgument
+            | baml.json.ParseError
+    {
+        self.pipeline_raw([
+            TursoStmt {
+                sql: RATING_SNAPSHOT_SQL,
+                args: [
+                    sql_text(arena),
+                    sql_text(bucket_key),
+                    sql_text(bucket_label),
+                    sql_int(total_games),
+                    sql_text(payload_json),
+                    sql_text(computed_at),
+                ],
+            },
+        ]);
     }
 
     function load_seat_performances(self, arena: string) -> root.ratings.SeatPerformance[]

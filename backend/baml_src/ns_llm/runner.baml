@@ -125,7 +125,7 @@ function invoke_seat_llm(
         model = model_slug,
         base_url = gateway_base_url,
         api_key = gateway_api_key,
-        headers = { "x-token-saver": "off", "x-padrino-raw": "1" },
+        headers = { "x-9router-token-saver": "off" },
         request_body = { "stream": false },
         temperature = temperature,
         top_p = top_p,

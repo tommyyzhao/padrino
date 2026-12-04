@@ -96,6 +96,9 @@ function model_visual_meta(slug: string, duplicate_index: int = 0) -> ModelVisua
             model_slug: slug,
             display_label: if (lower.includes("3.6")) {
                 "Gemini 3.6 Flash"
+            } else if (lower.starts_with("local/") && lower.includes("gemma-4")) {
+                // ponytail: one local model so far; derive size and quant from the slug when a second arrives.
+                "Gemma 4 12B (local, 4-bit)"
             } else {
                 "Gemma 4 26B"
             },
@@ -118,6 +121,14 @@ function model_visual_meta(slug: string, duplicate_index: int = 0) -> ModelVisua
             lab: "minimax",
             voice_id: "Fenrir",
             voice_style: "quick, eager, high energy",
+        }
+    } else if (lower.includes("mistral-medium-3-5")) {
+        ModelVisualMeta {
+            model_slug: slug,
+            display_label: "Mistral Medium 3.5",
+            lab: "mistral",
+            voice_id: "Enceladus",
+            voice_style: "even, unhurried, quietly certain",
         }
     } else if (lower.includes("glm")) {
         ModelVisualMeta {
@@ -147,6 +158,14 @@ function model_visual_meta(slug: string, duplicate_index: int = 0) -> ModelVisua
             voice_id: "Aoede",
             voice_style: "breezy, friendly, disarming",
         }
+    } else if (lower.includes("amazon-ergo")) {
+        ModelVisualMeta {
+            model_slug: slug,
+            display_label: "Amazon Ergo",
+            lab: "amazon",
+            voice_id: "Callirrhoe",
+            voice_style: "steady, practical, plain-spoken",
+        }
     } else if (lower.includes("kimi")) {
         ModelVisualMeta {
             model_slug: slug,
@@ -171,6 +190,22 @@ function model_visual_meta(slug: string, duplicate_index: int = 0) -> ModelVisua
             voice_id: SPARE_VOICES.at(duplicate_index % SPARE_VOICES.length()) ?? "Umbriel",
             voice_style: "clear, dramatic noir delivery",
         }
+    };
+
+    // A thinking level is part of the model's identity: "glm(high)" and "glm(low)" are different players.
+    let open = slug.last_index_of("(") ?? -1;
+    let level = if (slug.ends_with(")") && open > 0) {
+        slug.slice(open + 1, slug.length() - 1)
+    } else {
+        ""
+    };
+    let base = if (level.length() > 0 && base.lab != "community") {
+        ModelVisualMeta {
+            ...base,
+            display_label: `${base.display_label} (${level})`,
+        }
+    } else {
+        base
     };
 
     if (duplicate_index > 0) {
