@@ -2,6 +2,7 @@
 // Serves SvelteKit 5 assets, /join.txt, public scientific APIs, R2 media CDN,
 // /desk/* open-source benchmark protocol, WebSockets, and personal-mesh / Container fallback.
 
+import { isIngestRuleset, sha256Hex, verifyEventChain } from './bundle';
 import { DeskDO } from './desk_do';
 import { MatchRoomDO } from './match_room_do';
 import { PadrinoBamlContainer } from './container';
@@ -34,7 +35,6 @@ export interface Env extends TursoEnv {
   MESH_FAILOVER_TIMEOUT_MS?: string;
 }
 
-const GENESIS_HASH = '0000000000000000000000000000000000000000000000000000000000000000';
 const FORBIDDEN_KEYS = [
   'model_name',
   'model_slug',
@@ -64,70 +64,6 @@ function jsonResp(data: unknown, status = 200, cacheControl = 'no-store'): Respo
       'cache-control': cacheControl
     })
   });
-}
-
-async function sha256Hex(text: string): Promise<string> {
-  const bytes = new TextEncoder().encode(text);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function canonicalEventJson(ev: {
-  sequence: number;
-  day: number;
-  phase: string;
-  event_type: string;
-  visibility: string;
-  actor_seat: string | null;
-  target_seat: string | null;
-  data: Record<string, string>;
-}): string {
-  const sortedDataKeys = Object.keys(ev.data ?? {}).sort();
-  const dataJson =
-    '{' + sortedDataKeys.map((k) => `${JSON.stringify(k)}:${JSON.stringify(ev.data[k] ?? '')}`).join(',') + '}';
-  return (
-    '{' +
-    [
-      `"actor_seat":${ev.actor_seat === null ? 'null' : JSON.stringify(ev.actor_seat)}`,
-      `"data":${dataJson}`,
-      `"day":${ev.day}`,
-      `"event_type":${JSON.stringify(ev.event_type)}`,
-      `"phase":${JSON.stringify(ev.phase)}`,
-      `"sequence":${ev.sequence}`,
-      `"target_seat":${ev.target_seat === null ? 'null' : JSON.stringify(ev.target_seat)}`,
-      `"visibility":${JSON.stringify(ev.visibility)}`
-    ].join(',') +
-    '}'
-  );
-}
-
-async function verifyEventChain(
-  events: Array<{
-    sequence: number;
-    day: number;
-    phase: string;
-    event_type: string;
-    visibility: string;
-    actor_seat: string | null;
-    target_seat: string | null;
-    data: Record<string, string>;
-    prev_event_hash: string;
-    event_hash: string;
-  }>,
-  expectedTip: string
-): Promise<{ valid: boolean; failed_sequence: number | null; reason: string | null }> {
-  let prev = GENESIS_HASH;
-  let seq = 1;
-  for (const ev of events) {
-    if (ev.sequence !== seq) return { valid: false, failed_sequence: ev.sequence, reason: 'sequence_gap' };
-    if (ev.prev_event_hash !== prev) return { valid: false, failed_sequence: ev.sequence, reason: 'prev_hash_mismatch' };
-    const recomputed = await sha256Hex(`${prev}${canonicalEventJson(ev)}`);
-    if (recomputed !== ev.event_hash) return { valid: false, failed_sequence: ev.sequence, reason: 'event_hash_mismatch' };
-    prev = recomputed;
-    seq += 1;
-  }
-  if (prev !== expectedTip) return { valid: false, failed_sequence: null, reason: 'tip_hash_mismatch' };
-  return { valid: true, failed_sequence: null, reason: null };
 }
 
 function renderJoinTxt(baseUrl: string): string {
@@ -679,7 +615,7 @@ export default {
         ).catch(() => []),
         tursoQuery<{ ruleset_id: string; arena: string; cnt: number }>(
           env,
-          'SELECT ruleset_id, arena, COUNT(*) as cnt FROM games GROUP BY ruleset_id, arena'
+          "SELECT ruleset_id, arena, COUNT(*) as cnt FROM games WHERE COALESCE(winner_faction, '') != 'VOID' GROUP BY ruleset_id, arena"
         )
       ]);
       return jsonResp({
@@ -1223,7 +1159,7 @@ export default {
           event_hash: string;
         }>;
       };
-      if (bundle.ruleset_id !== 'classic7_v1' && bundle.ruleset_id !== 'salem15_v1') {
+      if (!isIngestRuleset(bundle.ruleset_id)) {
         return jsonResp({ error: 'unknown_ruleset' }, 422);
       }
       const verified = await verifyEventChain(bundle.events ?? [], bundle.tip_hash ?? '');
