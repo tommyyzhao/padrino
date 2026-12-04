@@ -13,12 +13,25 @@ const FORBIDDEN_OBSERVATION_KEYS: string[] = [
     "api_key",
 ];
 
+// v2 engine hard limit on public messages and replies (the prompt asks for 280).
+const V2_MESSAGE_HARD_LIMIT = 320;
+// v1 observation window of public events.
+const V1_PUBLIC_LOG_WINDOW = 72;
+
 function seat_id_for_index(idx: int) -> string throws never {
     let n = idx + 1;
     if (n < 10) {
         `P0${n}`
     } else {
         `P${n}`
+    }
+}
+
+function bool_str(b: bool) -> string throws never {
+    if (b) {
+        "true"
+    } else {
+        "false"
     }
 }
 
@@ -41,8 +54,13 @@ function create_game(
     arena: ArenaKind = ArenaKind.RawModel,
     identity_mode: IdentityMode = IdentityMode.Anonymous,
     custom_names: string[]? = null,
+    // null = ruleset default; ignored (always false) for v1 rulesets.
+    challenges: bool? = null,
+    // Written to GameCreated for v2 rulesets when not null.
+    protocol_version: string? = null,
 ) -> GameState throws UnknownRulesetError | baml.errors.InvalidArgument {
     let spec = get_ruleset(ruleset_id);
+    let challenges_on = spec.chat_v2 && (challenges ?? spec.challenges);
     let rng = SeededRng.new(`${seed}:roles`);
     let shuffled_roles = rng.shuffle(spec.roles);
     let names = custom_names ?? deterministic_seat_names(seed, spec.player_count);
@@ -89,6 +107,7 @@ function create_game(
         day: 0,
         phase: PhaseKind.Setup,
         discussion_round: 0,
+        challenges: challenges_on,
         seats: seats,
         nominee_seat: null,
         trial_guilty_voters: [],
@@ -112,6 +131,13 @@ function create_game(
         "identity_mode": identity_mode.to_string(),
         "player_count": `${spec.player_count}`,
     };
+    if (spec.chat_v2) {
+        created_data.set("chat_v2", "true");
+        created_data.set("challenges", bool_str(challenges_on));
+        if (protocol_version != null) {
+            created_data.set("protocol_version", protocol_version);
+        }
+    }
     append_event(
         state,
         "GameCreated",
@@ -288,6 +314,9 @@ function apply_day_discussion_round(
     spec: RulesetSpec,
     submissions: TurnSubmission[],
 ) -> void throws never {
+    if (spec.chat_v2) {
+        return apply_v2_discussion_round(state, spec, submissions);
+    }
     for (let sub in submissions) {
         let seat = find_seat(state.seats, sub.actor_seat);
         if (seat == null || !seat.alive) {
@@ -342,6 +371,203 @@ function apply_day_discussion_round(
             handle_whisper(state, spec, seat, sub.whisper_target, sub.whisper_text);
         }
     }
+}
+
+// === CHAT V2 (classic7_v2) ===
+
+const REASON_CLASSES: string[] = ["no_answer", "time_limit", "unusable_answer"];
+
+class CutText {
+    text: string,
+    cut: bool,
+}
+
+// Trims to max_len at the last sentence end (. ! ?) inside the limit, else at the last space,
+// else hard at max_len. `cut` is true when anything was dropped.
+function cut_at_sentence(text: string, max_len: int) -> CutText throws never {
+    let clean = text.trim();
+    if (clean.length() <= max_len) {
+        return CutText {
+            text: clean,
+            cut: false,
+        };
+    }
+    let head = clean.slice(0, max_len);
+    let sentence_end = [".", "!", "?"]
+        .map((p) -> { head.last_index_of(p) ?? -1 })
+        .reduce(
+            (a, b) -> {
+                if (a > b) {
+                    a
+                } else {
+                    b
+                }
+            },
+            -1,
+        );
+    let space = head.last_index_of(" ") ?? -1;
+    let kept = if (sentence_end > 0) {
+        head.slice(0, sentence_end + 1)
+    } else if (space > 0) {
+        head.slice(0, space).trim_end()
+    } else {
+        head
+    };
+    CutText {
+        text: kept,
+        cut: true,
+    }
+}
+
+// v2 round: all living seats speak at once. Messages are emitted in the order
+// SeededRng("${seed}:d${day}:r${round}:order") gives the living seats, then accepted challenges
+// in that same order. A challenge is accepted only when challenge_open(state) and its target is
+// another living seat; anything else is ignored with no event.
+function apply_v2_discussion_round(
+    state: GameState,
+    spec: RulesetSpec,
+    submissions: TurnSubmission[],
+) -> void throws never {
+    let living_ids = state.seats.filter((s) -> { s.alive }).map((s) -> {
+        s.seat_id
+    });
+    let rng = SeededRng.new(
+        `${state.seed}:d${state.day}:r${state.discussion_round}:order`,
+    );
+    let order = rng.shuffle(living_ids) catch (_) {
+        baml.errors.InvalidArgument => living_ids,
+    };
+    let ordered = order.filter_map((sid) -> {
+        submissions.find((s) -> { s.actor_seat == sid })
+    });
+    let round = `${state.discussion_round}`;
+    for (let sub in ordered) {
+        record_rationale(state, sub.actor_seat, sub.rationale_summary);
+        let msg = cut_at_sentence(sub.public_message, spec.public_message_max_chars);
+        if (msg.text.length() > 0) {
+            append_event(
+                state,
+                "PublicMessageSubmitted",
+                EventVisibility.Public,
+                sub.actor_seat,
+                null,
+                { "text": msg.text, "round": round, "cut": bool_str(msg.cut) },
+            );
+        }
+    }
+    if (!challenge_open(state)) {
+        return;
+    }
+    for (let sub in ordered) {
+        let tgt_id = sub.target_seat;
+        if (sub.action != ActionKind.Challenge || tgt_id == null || tgt_id == sub.actor_seat) {
+            continue;
+        }
+        if (find_seat(state.seats, tgt_id)?.alive ?? false) {
+            append_event(
+                state,
+                "ChallengeIssued",
+                EventVisibility.Public,
+                sub.actor_seat,
+                tgt_id,
+                { "round": round },
+            );
+        }
+    }
+}
+
+// Living seats challenged in the current day and discussion round, in order of first challenge.
+function challenged_seats(state: GameState) -> string[] throws never {
+    let round = `${state.discussion_round}`;
+    let out: string[] = [];
+    for (let ev in state.events) {
+        let t = ev.target_seat;
+        if (
+            ev.event_type == "ChallengeIssued"
+                && ev.day == state.day
+                && ev.data.get("round") == round
+                && t != null
+                && !out.includes(t)
+                && (find_seat(state.seats, t)?.alive ?? false)
+        ) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+// v2 reply phase: each challenged living seat replies once (its first submission counts, even
+// when empty); submissions from other seats are ignored.
+function apply_day_reply(state: GameState, spec: RulesetSpec, submissions: TurnSubmission[]) -> void
+    throws never
+{
+    let round = `${state.discussion_round}`;
+    for (let sid in challenged_seats(state)) {
+        let sub = submissions.find((s) -> { s.actor_seat == sid });
+        if (sub == null) {
+            continue;
+        }
+        record_rationale(state, sid, sub.rationale_summary);
+        let msg = cut_at_sentence(sub.public_message, spec.public_message_max_chars);
+        append_event(
+            state,
+            "ReplySubmitted",
+            EventVisibility.Public,
+            sid,
+            null,
+            { "text": msg.text, "round": round, "cut": bool_str(msg.cut) },
+        );
+    }
+}
+
+function check_reason_class(reason_class: string) -> void throws baml.errors.InvalidArgument {
+    if (!REASON_CLASSES.includes(reason_class)) {
+        throw baml.errors.InvalidArgument {
+            message: `unknown reason class: ${reason_class}`,
+        };
+    }
+}
+
+// Private record of a call that failed after its retries. Holds no model name and no error text.
+function record_call_failed(
+    state: GameState,
+    seat_id: string,
+    phase: PhaseKind,
+    reason_class: string,
+    attempts: int,
+    fallback: ActionKind,
+) -> void throws baml.errors.InvalidArgument {
+    check_reason_class(reason_class);
+    append_event(
+        state,
+        "CallFailed",
+        EventVisibility.Private,
+        seat_id,
+        null,
+        {
+            "phase": phase.to_string(),
+            "reason_class": reason_class,
+            "attempts": `${attempts}`,
+            "fallback": fallback.to_string(),
+        },
+    );
+}
+
+// Ends the game as void (no result counts): emits GameVoided, phase Terminal, winner "VOID".
+function record_game_voided(state: GameState, reason_class: string) -> void
+    throws baml.errors.InvalidArgument
+{
+    check_reason_class(reason_class);
+    state.phase = PhaseKind.Terminal;
+    state.outcome = GameOutcome {
+        winner_faction: "VOID",
+        winning_seats: [],
+        reason: reason_class,
+        jester_winner_seat: null,
+    };
+    append_event(state, "GameVoided", EventVisibility.Public, null, null, {
+        "reason_class": reason_class,
+    });
 }
 
 // Processes Day Nomination phase: unique top nominee meeting nomination_threshold goes to Trial.
@@ -452,10 +678,15 @@ function apply_day_defense(state: GameState, spec: RulesetSpec, submission: Turn
     }
     record_rationale(state, seat.seat_id, submission.rationale_summary);
     record_last_will_update(state, spec, seat, submission.last_will_update);
-    let text = if (seat.blackmailed) {
-        "I am blackmailed."
+    let data: map<string, string> = if (seat.blackmailed) {
+        { "text": "I am blackmailed." }
+    } else if (spec.chat_v2) {
+        let msg = cut_at_sentence(submission.public_message, spec.public_message_max_chars);
+        { "text": msg.text, "cut": bool_str(msg.cut) }
     } else {
-        truncate_text(submission.public_message, spec.public_message_max_chars)
+        {
+            "text": truncate_text(submission.public_message, spec.public_message_max_chars),
+        }
     };
     append_event(
         state,
@@ -463,7 +694,7 @@ function apply_day_defense(state: GameState, spec: RulesetSpec, submission: Turn
         EventVisibility.Public,
         seat.seat_id,
         null,
-        { "text": text },
+        data,
     );
 }
 
@@ -763,6 +994,37 @@ function advance_phase(
     });
 }
 
+// One digest line for a Public event, or null when the event is not part of the digest.
+function digest_line(ev: GameEvent) -> string? throws never {
+    let actor = ev.actor_seat ?? "?";
+    let target = ev.target_seat ?? "?";
+    match (ev.event_type) {
+        "ChallengeIssued" => `${actor} challenged ${target}`,
+        "NominationSubmitted" => `${actor} nominated ${target}`,
+        "TrialVoteSubmitted" =>
+            `Vote on ${target}: ${actor} ${ev.data.get("verdict") ?? "ABSTAIN"}`,
+        "PlayerEliminated" => {
+            let role = ev.data.get("revealed_role") ?? "role hidden";
+            `${target} died (${ev.data.get("cause") ?? "unknown"}), revealed ${role}`
+        },
+        _ => null,
+    }
+}
+
+// Engine-written summary of one day for v2 memory: challenge pairs, nominations, every trial
+// vote, deaths with the revealed role. Built from Public events only: it goes to every seat.
+function day_digest(state: GameState, day: int) -> string throws never {
+    let lines = state.events
+        .filter((e) -> {
+            e.day == day && e.visibility == EventVisibility.Public
+        })
+        .filter_map((e) -> { digest_line(e) });
+    if (lines.length() == 0) {
+        return `Day ${day}: nothing recorded.`;
+    }
+    `Day ${day}:\n${lines.join("\n")}`
+}
+
 // Identity-blind fail-closed observation builder for a specific seat.
 function build_observation(state: GameState, seat_id: string, memory: string = "") -> Observation
     throws baml.errors.InvalidArgument
@@ -871,11 +1133,29 @@ function build_observation(state: GameState, seat_id: string, memory: string = "
         }
     }
 
-    let trimmed_public_log = if (public_log.length() > 72) {
-        public_log.slice(public_log.length() - 72, public_log.length())
+    let chat_v2 = (get_ruleset(state.ruleset_id) catch (_) {
+        UnknownRulesetError => null,
+    })?.chat_v2
+        ?? false;
+    // v2: today's public log plus a digest per earlier day. v1: last 72 public events.
+    let trimmed_public_log = if (chat_v2) {
+        public_log.filter((e) -> { e.day == state.day })
+    } else if (public_log.length() > V1_PUBLIC_LOG_WINDOW) {
+        public_log.slice(
+            public_log.length() - V1_PUBLIC_LOG_WINDOW,
+            public_log.length(),
+        )
     } else {
         public_log
     };
+    let day_digests: string[] = [];
+    if (chat_v2) {
+        let d = 1;
+        while (d < state.day) {
+            day_digests.push(day_digest(state, d));
+            d += 1;
+        }
+    }
 
     // Whisper visibility: sender, recipient, Spy, or Blackmailer.
     let can_eavesdrop = me.role is Role.Spy | Role.Blackmailer;
@@ -911,6 +1191,7 @@ function build_observation(state: GameState, seat_id: string, memory: string = "
         nominee_seat: state.nominee_seat,
         seats: seat_views,
         public_log: trimmed_public_log,
+        day_digests: day_digests,
         mafia_log: mafia_log,
         jail_log: jail_log,
         whisper_log: visible_whispers,
@@ -974,7 +1255,7 @@ class TheaterTimeline {
 function estimate_beat_duration_ms(kind: string, text: string) -> int throws never {
     match (kind) {
         "phase" => 1600,
-        "vote" | "nomination" => 950,
+        "vote" | "nomination" | "challenge" => 950,
         "whisper_announce" => 1100,
         "death" | "jester" | "verdict" => 3200,
         "night_summary" => 2200,
@@ -1033,6 +1314,8 @@ function build_theater_timeline(state: GameState, cast: TheaterCastMember[]) -> 
             "PrivateResultDelivered" => "intel",
             "GameTerminated" => "verdict",
             "BlackmailedSilence" => "blackmailed",
+            "ChallengeIssued" => "challenge",
+            "ReplySubmitted" => "reply",
             _ => "skip",
         };
         if (kind == "skip") {
@@ -1108,7 +1391,7 @@ function build_theater_timeline(state: GameState, cast: TheaterCastMember[]) -> 
         };
         let drama = match (kind) {
             "death" | "jester" | "verdict" | "mayor_reveal" => 1.0,
-            "trial_result" | "jail_chat" | "defense" => 0.75,
+            "trial_result" | "jail_chat" | "defense" | "reply" => 0.75,
             "mafia_chat" | "whisper_secret" | "intel" => 0.6,
             _ => 0.25,
         };

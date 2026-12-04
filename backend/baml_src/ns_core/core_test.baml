@@ -29,11 +29,88 @@ function blank_sub(
     }
 }
 
-function run_scripted_fuzz_game(game_id: string, ruleset_id: string, seed: string) -> GameState
-    throws UnknownRulesetError | baml.errors.InvalidArgument
+// v1 day: one discussion round (fuzz speed). Byte-for-byte the pre-v2 script: frozen tips depend on it.
+function fuzz_v1_discussion(state: GameState, spec: RulesetSpec, day: int, rng: SeededRng) -> void
+    throws baml.errors.InvalidArgument
 {
+    advance_phase(state, PhaseKind.DayDiscussion, day, next_round = 1);
+    let living = state.seats.filter((s) -> { s.alive });
+    let disc_subs: TurnSubmission[] = [];
+    for (let s in living) {
+        let sub = blank_sub(s.seat_id);
+        sub.public_message = `Day ${day} thoughts from ${s.display_name}.`;
+        sub.last_will_update = `${s.display_name} the ${s.role.to_string()} - Day ${day}`;
+        let others = living.filter((o) -> { o.seat_id != s.seat_id });
+        if (
+            s.role == Role.Jailor && spec.enable_jail && others.length() > 0 && rng.next_int(2) == 0
+        ) {
+            let pick = others.at(rng.next_int(others.length()));
+            if (pick != null) {
+                sub.action = ActionKind.Jail;
+                sub.target_seat = pick.seat_id;
+            }
+        } else if (s.role == Role.Mayor && !s.mayor_revealed && day >= 2 && rng.next_int(3) == 0) {
+            sub.action = ActionKind.RevealMayor;
+        }
+        if (spec.enable_whispers && others.length() > 0 && rng.next_int(5) == 0) {
+            let wt = others.at(rng.next_int(others.length()));
+            if (wt != null) {
+                sub.whisper_target = wt.seat_id;
+                sub.whisper_text = "What is your role?";
+            }
+        }
+        disc_subs.push(sub);
+    }
+    apply_day_discussion_round(state, spec, disc_subs);
+}
+
+// v2 day: every discussion round, then a reply phase when the round had accepted challenges.
+// Messages are sometimes over the hard limit so the sentence cut is exercised.
+function fuzz_v2_discussion(state: GameState, spec: RulesetSpec, day: int, rng: SeededRng) -> void
+    throws baml.errors.InvalidArgument
+{
+    let round = 1;
+    while (round <= spec.discussion_rounds_per_day) {
+        advance_phase(state, PhaseKind.DayDiscussion, day, next_round = round);
+        let living = state.seats.filter((s) -> { s.alive });
+        let subs: TurnSubmission[] = [];
+        for (let s in living) {
+            let sub = blank_sub(s.seat_id);
+            sub.public_message = if (rng.next_int(4) == 0) {
+                `${"I have watched this table closely. ".repeat(10)}And one more thing`
+            } else {
+                `Day ${day} round ${round} from ${s.display_name}.`
+            };
+            // Includes illegal picks (self, day 1 round 1) that the engine must ignore.
+            if (rng.next_int(3) == 0) {
+                let pick = state.seats.at(rng.next_int(state.seats.length()));
+                sub.action = ActionKind.Challenge;
+                sub.target_seat = pick?.seat_id;
+            }
+            subs.push(sub);
+        }
+        apply_day_discussion_round(state, spec, subs);
+        let challenged = challenged_seats(state);
+        if (challenged.length() > 0) {
+            advance_phase(state, PhaseKind.DayReply, day, next_round = round);
+            let replies = challenged.map((sid) -> { blank_sub(sid) });
+            for (let r in replies) {
+                r.public_message = "I was home all night.";
+            }
+            apply_day_reply(state, spec, replies);
+        }
+        round += 1;
+    }
+}
+
+function run_scripted_fuzz_game(
+    game_id: string,
+    ruleset_id: string,
+    seed: string,
+    challenges: bool? = null,
+) -> GameState throws UnknownRulesetError | baml.errors.InvalidArgument {
     let spec = get_ruleset(ruleset_id);
-    let state = create_game(game_id, ruleset_id, seed);
+    let state = create_game(game_id, ruleset_id, seed, challenges = challenges);
     let rng = SeededRng.new(`${seed}:fuzz_agents`);
 
     // Night 0 Mafia intro
@@ -48,41 +125,11 @@ function run_scripted_fuzz_game(game_id: string, ruleset_id: string, seed: strin
 
     let day = 1;
     while (day <= spec.max_days && state.outcome == null) {
-        // Day discussion (1 round in fuzz for speed, keeping full phase sequence)
-        advance_phase(state, PhaseKind.DayDiscussion, day, next_round = 1);
-        let living = state.seats.filter((s) -> { s.alive });
-        let disc_subs: TurnSubmission[] = [];
-        for (let s in living) {
-            let sub = blank_sub(s.seat_id);
-            sub.public_message = `Day ${day} thoughts from ${s.display_name}.`;
-            sub.last_will_update = `${s.display_name} the ${s.role.to_string()} - Day ${day}`;
-            let others = living.filter((o) -> { o.seat_id != s.seat_id });
-            if (
-                s.role == Role.Jailor
-                    && spec.enable_jail
-                    && others.length() > 0
-                    && rng.next_int(2) == 0
-            ) {
-                let pick = others.at(rng.next_int(others.length()));
-                if (pick != null) {
-                    sub.action = ActionKind.Jail;
-                    sub.target_seat = pick.seat_id;
-                }
-            } else if (
-                s.role == Role.Mayor && !s.mayor_revealed && day >= 2 && rng.next_int(3) == 0
-            ) {
-                sub.action = ActionKind.RevealMayor;
-            }
-            if (spec.enable_whispers && others.length() > 0 && rng.next_int(5) == 0) {
-                let wt = others.at(rng.next_int(others.length()));
-                if (wt != null) {
-                    sub.whisper_target = wt.seat_id;
-                    sub.whisper_text = "What is your role?";
-                }
-            }
-            disc_subs.push(sub);
+        if (spec.chat_v2) {
+            fuzz_v2_discussion(state, spec, day, rng);
+        } else {
+            fuzz_v1_discussion(state, spec, day, rng);
         }
-        apply_day_discussion_round(state, spec, disc_subs);
 
         // Day Nomination
         advance_phase(state, PhaseKind.DayNomination, day);
@@ -185,6 +232,22 @@ function run_scripted_fuzz_game(game_id: string, ruleset_id: string, seed: strin
 }
 
 testset "CoreEngine" {
+    // v1 games must stay replayable: these tips were taken from `baml run ci_verify` at 9ddf04e.
+    test "frozen v1 tip hashes" {
+        let g7 = run_scripted_fuzz_game("ci-c7", CLASSIC7_ID, "ci-seed-c7");
+        let g15 = run_scripted_fuzz_game("ci-s15", SALEM15_ID, "ci-seed-s15");
+        assert.equal(g7.events.length(), 86);
+        assert.equal(g15.events.length(), 187);
+        assert.equal(
+            g7.tip_hash,
+            "7f7a3f2e43435c28cfd020f589791f22a293d76edce99f91627fcb1f7f2c3949",
+        );
+        assert.equal(
+            g15.tip_hash,
+            "1ea581385dd770b321eeb5aff091deee6c716a121945c64dad6691639d56a772",
+        )
+    }
+
     test "deterministic RNG and hash chain detect tampering" {
         let g1 = create_game("g-1", CLASSIC7_ID, "seed-alpha");
         let g2 = create_game("g-1", CLASSIC7_ID, "seed-alpha");

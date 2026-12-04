@@ -67,6 +67,8 @@ enum PhaseKind {
     DayNomination,
     DayDefense,
     DayTrialVote,
+    // v2: challenged seats answer after a discussion round.
+    DayReply,
     NightJail,
     NightMafiaChat,
     NightActions,
@@ -100,6 +102,8 @@ enum ActionKind {
     JesterHaunt,
     Douse,
     Ignite,
+    // v2: call on another living seat to answer in the next DayReply.
+    Challenge,
 }
 
 enum DeathCause {
@@ -234,6 +238,8 @@ class GameState {
     day: int,
     phase: PhaseKind,
     discussion_round: int,
+    // v2 per-game switch; always false for v1 rulesets.
+    challenges: bool,
     seats: Seat[],
     nominee_seat: string?,
     trial_guilty_voters: string[],
@@ -292,6 +298,8 @@ class Observation {
     nominee_seat: string?,
     seats: SeatPublicView[],
     public_log: PublicEventView[],
+    // v2: one engine-written summary per earlier day (built from Public events only); empty for v1.
+    day_digests: string[],
     mafia_log: PublicEventView[],
     jail_log: PublicEventView[],
     whisper_log: WhisperRecord[],

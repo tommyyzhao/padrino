@@ -1,9 +1,11 @@
 // Data-driven ruleset definitions for Padrino v2 launch tiers:
 //   - classic7_v1 (7 players: 2 Mafia Goon, 1 Detective, 1 Doctor, 3 Villager)
 //   - salem15_v1  (15 players: 9 Town, 4 Mafia incl. Blackmailer, 1 Serial Killer, 1 Jester)
+//   - classic7_v2 (7 players: 2 Mafia Goon, 1 Sheriff, 1 Doctor, 3 Villager; chat v2 protocol)
 
 const CLASSIC7_ID = "classic7_v1";
 const SALEM15_ID = "salem15_v1";
+const CLASSIC7_V2_ID = "classic7_v2";
 
 class RulesetSpec {
     ruleset_id: string,
@@ -25,6 +27,10 @@ class RulesetSpec {
     memory_max_chars: int,
     temperature: float,
     top_p: float,
+    // v2 protocol: simultaneous rounds, sentence cut, day digests. True only for classic7_v2.
+    chat_v2: bool,
+    // Ruleset default for GameState.challenges.
+    challenges: bool,
 }
 
 class UnknownRulesetError {
@@ -67,6 +73,39 @@ function get_ruleset(ruleset_id: string) -> RulesetSpec throws UnknownRulesetErr
             memory_max_chars: 1200,
             temperature: 0.7,
             top_p: 1.0,
+            chat_v2: false,
+            challenges: false,
+        },
+        "classic7_v2" => RulesetSpec {
+            ruleset_id: CLASSIC7_V2_ID,
+            display_name: "Classic 7 (chat v2)",
+            tier_label: "Baseline",
+            player_count: 7,
+            roles: [
+                Role.MafiaGoon,
+                Role.MafiaGoon,
+                Role.Sheriff,
+                Role.Doctor,
+                Role.Villager,
+                Role.Villager,
+                Role.Villager,
+            ],
+            reveal_role_on_death: true,
+            enable_whispers: false,
+            enable_last_wills: false,
+            enable_death_notes: false,
+            enable_jail: false,
+            discussion_rounds_per_day: 2,
+            nomination_threshold: 2,
+            max_days: 5,
+            public_message_max_chars: V2_MESSAGE_HARD_LIMIT,
+            private_message_max_chars: 600,
+            last_will_max_chars: 0,
+            memory_max_chars: 1200,
+            temperature: 0.7,
+            top_p: 1.0,
+            chat_v2: true,
+            challenges: true,
         },
         "salem15_v1" => RulesetSpec {
             ruleset_id: SALEM15_ID,
@@ -107,6 +146,8 @@ function get_ruleset(ruleset_id: string) -> RulesetSpec throws UnknownRulesetErr
             memory_max_chars: 1600,
             temperature: 0.7,
             top_p: 1.0,
+            chat_v2: false,
+            challenges: false,
         },
         _ => throw UnknownRulesetError {
             ruleset_id: ruleset_id,
@@ -115,7 +156,15 @@ function get_ruleset(ruleset_id: string) -> RulesetSpec throws UnknownRulesetErr
 }
 
 function all_ruleset_ids() -> string[] throws never {
-    [CLASSIC7_ID, SALEM15_ID]
+    [CLASSIC7_ID, SALEM15_ID, CLASSIC7_V2_ID]
+}
+
+// Action used when a seat gives no usable answer. Never Guilty: a failed call must not convict.
+function fallback_action(phase: PhaseKind) -> ActionKind throws never {
+    match (phase) {
+        PhaseKind.DayNomination | PhaseKind.DayTrialVote => ActionKind.Abstain,
+        _ => ActionKind.Noop,
+    }
 }
 
 function role_faction(role: Role) -> Faction throws never {
@@ -256,6 +305,13 @@ function seat_night_action_kind(role: Role) -> ActionKind? throws never {
     }
 }
 
+// Challenges are open in a discussion round when the game has them on, except day 1 round 1.
+function challenge_open(state: GameState) -> bool throws never {
+    state.challenges
+        && state.phase == PhaseKind.DayDiscussion
+        && !(state.day == 1 && state.discussion_round == 1)
+}
+
 function legal_actions_for_seat(state: GameState, seat: Seat) -> ActionKind[] throws never {
     if (!seat.alive) {
         if (state.pending_jester_seat == seat.seat_id && state.phase == PhaseKind.NightActions) {
@@ -267,7 +323,9 @@ function legal_actions_for_seat(state: GameState, seat: Seat) -> ActionKind[] th
         PhaseKind.Setup | PhaseKind.Terminal => [ActionKind.Noop],
         PhaseKind.Night0MafiaIntro | PhaseKind.NightMafiaChat => [ActionKind.Noop],
         PhaseKind.DayDiscussion => {
-            if (seat.role == Role.Mayor && !seat.mayor_revealed && !seat.blackmailed) {
+            if (challenge_open(state)) {
+                [ActionKind.Noop, ActionKind.Challenge]
+            } else if (seat.role == Role.Mayor && !seat.mayor_revealed && !seat.blackmailed) {
                 [ActionKind.Noop, ActionKind.RevealMayor]
             } else if (seat.role == Role.Jailor) {
                 [ActionKind.Noop, ActionKind.Jail]
@@ -282,7 +340,7 @@ function legal_actions_for_seat(state: GameState, seat: Seat) -> ActionKind[] th
             }
             base
         },
-        PhaseKind.DayDefense => [ActionKind.Noop],
+        PhaseKind.DayDefense | PhaseKind.DayReply => [ActionKind.Noop],
         PhaseKind.DayTrialVote => {
             if (state.nominee_seat == seat.seat_id) {
                 [ActionKind.Noop]
