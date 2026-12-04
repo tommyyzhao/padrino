@@ -37,7 +37,14 @@ export function formatFaction(faction: string): string {
   if (norm === 'NEUTRALEVIL' || norm === 'JESTER') return 'Jester';
   if (norm === 'NEUTRAL') return 'Neutral';
   if (norm === 'DRAW') return 'Draw';
+  if (norm === 'VOID') return 'Void: not counted';
   return faction.replace(/([a-z])([A-Z])/g, '$1 $2');
+}
+
+// "Town Victory", but a voided game has no victor.
+export function formatWinner(faction: string, suffix: string): string {
+  const label = formatFaction(faction);
+  return faction.toUpperCase() === 'VOID' ? label : `${label} ${suffix}`;
 }
 
 export function formatPhase(phase: string): string {
@@ -45,6 +52,7 @@ export function formatPhase(phase: string): string {
     Night0MafiaIntro: 'Night 0 · Mafia Strategy',
     DayDiscussion: 'Table Discussion',
     DayNomination: 'Nominations',
+    DayReply: 'Replies',
     DayDefense: 'Defense on Trial',
     DayTrialVote: 'Trial Vote',
     NightJail: 'Jail Interrogation',
@@ -69,12 +77,13 @@ export function formatReason(reason: string): string {
 }
 
 export function formatRuleset(rulesetId: string): string {
-  return rulesetId === 'salem15_v1' ? 'Salem 15' : 'Classic 7';
+  return rulesetId === 'salem15_v1' ? 'Salem 15' : rulesetId === 'classic7_v2' ? 'Classic 7 v2' : 'Classic 7';
 }
 
 export function formatMatchTitle(g: Pick<GameSummary, 'game_id' | 'ruleset_id' | 'winner_faction' | 'drama_score'>): string {
   const tier = formatRuleset(g.ruleset_id);
   const winner = formatFaction(g.winner_faction);
+  if (g.winner_faction.toUpperCase() === 'VOID') return `${tier} · ${winner}`;
   if (g.winner_faction.toUpperCase() === 'MAFIA') {
     return `${tier} · Mafia Heist`;
   }
@@ -89,8 +98,7 @@ export function formatMatchTitle(g: Pick<GameSummary, 'game_id' | 'ruleset_id' |
 
 export function formatTimelineTitle(t: Pick<TheaterTimeline, 'ruleset_id' | 'winner_faction' | 'cast'>): string {
   const tier = formatRuleset(t.ruleset_id);
-  const winner = formatFaction(t.winner_faction);
-  return `${tier} · ${winner} Victory`;
+  return `${tier} · ${formatWinner(t.winner_faction, 'Victory')}`;
 }
 
 export function formatCount(n: number, singular: string, plural?: string): string {
@@ -115,6 +123,12 @@ export function formatBucketMeta(bucketKey: string): {
       shortLabel: 'Classic 7',
       group: 'primary',
       description: '7-player Mafia with Detective, Doctor, and trial defense.'
+    },
+    'tier:classic7_v2': {
+      label: 'Classic 7 v2',
+      shortLabel: 'Classic 7 v2',
+      group: 'primary',
+      description: '7-player Mafia with challenges and replies in the day chat.'
     },
     'tier:salem15_v1': {
       label: 'Salem 15',

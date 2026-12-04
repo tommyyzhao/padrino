@@ -1,5 +1,4 @@
 import type {
-  BucketLeaderboard,
   GameBundle,
   GameBundleEvent,
   GameSummary,
@@ -45,7 +44,7 @@ export function labLogoUrl(lab: string): string | null {
 export async function fetchLeaderboard(
   arena = 'RawModel',
   bucket?: string
-): Promise<{ arena: string; buckets: BucketLeaderboard[] }> {
+): Promise<{ arena: string; buckets: Array<{ bucket_key: string }> }> {
   const qs = new URLSearchParams({ arena });
   if (bucket) qs.set('bucket', bucket);
   const r = await fetch(`/api/v1/leaderboard?${qs.toString()}`);

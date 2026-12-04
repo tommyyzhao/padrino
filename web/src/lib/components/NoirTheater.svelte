@@ -2,8 +2,15 @@
   import { onMount } from 'svelte';
   import type { TheaterBeat, TimelinePayload } from '$lib/types';
   import { fetchBundle, LAB_COLOR_MAP, verifyBundleHashChain } from '$lib/api';
-  import { formatFaction, formatPhase, formatRole, formatRuleset } from '$lib/format';
-  import { deriveSnapshotAtBeat, formatBeatCaption, seatRing, splitIntoTexts } from '$lib/theater/stage';
+  import { formatPhase, formatRole, formatRuleset, formatWinner } from '$lib/format';
+  import {
+    deriveSnapshotAtBeat,
+    formatBeatCaption,
+    seatRing,
+    SECRET_KINDS as SECRET,
+    SPOKEN_KINDS as SPOKEN,
+    splitIntoTexts
+  } from '$lib/theater/stage';
   import { fetchPersonas, personaColor, resolvePersona, type PersonaRow } from '$lib/theater/personas';
   import NoirAvatar from './NoirAvatar.svelte';
 
@@ -18,8 +25,6 @@
   const SPEEDS = [1, 2, 4];
   // Phones: height of the strip under the table where the texts dock.
   const DOCK = 136;
-  const SECRET = new Set(['mafia_chat', 'jail_chat', 'whisper_secret']);
-  const SPOKEN = new Set(['speech', 'defense', 'blackmailed', ...SECRET]);
   const OFFSTAGE = new Set(['diary', 'last_will', 'intel']);
 
   let scroller: HTMLDivElement | undefined = $state();
@@ -186,6 +191,11 @@
       .map(([from, to]) => ({ a: ringBy[from], b: ringBy[to], hot: from === beat?.actor_seat }))
       .filter((l) => l.a && l.b)
   );
+  const challengeLine = $derived(
+    snap.activeChallenge && ringBy[snap.activeChallenge.from] && ringBy[snap.activeChallenge.to]
+      ? { a: ringBy[snap.activeChallenge.from], b: ringBy[snap.activeChallenge.to] }
+      : null
+  );
   const whisperLine = $derived.by(() => {
     const wh = snap.activeWhisper;
     if (!wh || !ringBy[wh.from] || !ringBy[wh.to]) return null;
@@ -202,7 +212,7 @@
         const name = b.target_seat ? (castBy[b.target_seat]?.display_name ?? b.target_seat) : 'Player';
         out.push({ p, pct, label: `Day ${b.day} · ${name} eliminated`, kind: 'death' });
       } else if (b.kind === 'verdict') {
-        out.push({ p, pct, label: `${formatFaction(timeline.winner_faction)} wins`, kind: 'verdict' });
+        out.push({ p, pct, label: formatWinner(timeline.winner_faction, 'wins'), kind: 'verdict' });
       }
     });
     return out;
@@ -358,6 +368,9 @@
               {#each lines as l}
                 <line x1={l.a.x} y1={l.a.y} x2={l.b.x} y2={l.b.y} class="vote" class:hot={l.hot} />
               {/each}
+              {#if challengeLine}
+                <line x1={challengeLine.a.x} y1={challengeLine.a.y} x2={challengeLine.b.x} y2={challengeLine.b.y} class="vote hot" />
+              {/if}
               {#if whisperLine}
                 <line
                   x1={whisperLine.a.x}
@@ -420,6 +433,7 @@
                         <span class="who">{speaker.display_name}</span>
                         <span class="what">{speakerSeat.persona.title} · {speaker.model_label}</span>
                         {#if beat.kind !== 'speech'}<span class="channel">{caption.channel}</span>{/if}
+                        {#if beat.meta?.cut === 'true'}<span class="cut" role="img" title="Cut at the length limit" aria-label="Cut at the length limit">…</span>{/if}
                         {#if more}<span class="typing in-head" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
                       </div>
                       <div class="texts">
@@ -956,6 +970,12 @@
     font-family: 'Special Elite', monospace;
     font-size: max(10px, 0.7em);
     color: rgba(241, 239, 230, 0.68);
+  }
+  .cut {
+    font-family: 'Courier Prime', monospace;
+    font-size: max(10px, 0.7em);
+    color: rgba(241, 239, 230, 0.55);
+    cursor: help;
   }
   .channel {
     font-family: 'Courier Prime', monospace;

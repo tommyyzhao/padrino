@@ -2,7 +2,11 @@
 // and plain-English captions. No rendering here; NoirTheater.svelte draws with DOM + SVG.
 
 import type { CastMember, TheaterBeat, TheaterTimeline } from '../types';
-import { formatFaction, formatPhase, formatReason, formatRole } from '../format';
+import { formatPhase, formatReason, formatRole, formatWinner } from '../format';
+
+export const SECRET_KINDS = new Set(['mafia_chat', 'jail_chat', 'whisper_secret']);
+// Beats with spoken text. Kinds not listed (challenge, anything newer) show as a caption card.
+export const SPOKEN_KINDS = new Set(['speech', 'reply', 'defense', 'blackmailed', ...SECRET_KINDS]);
 
 // Seats evenly spaced by arc length round the table. Percent coordinates of the stage, first seat
 // at 12 o'clock, clockwise. `aspect` = stage width / height, so spacing is even in pixels.
@@ -75,6 +79,7 @@ export interface StageStateSnapshot {
   activeWhisper: { from: string; to: string; text: string } | null;
   activeLastWill: { seat: string; name: string; role: string; text: string } | null;
   activeJail: { jailor: string; prisoner: string; speaker: string; text: string } | null;
+  activeChallenge: { from: string; to: string } | null;
   mayorRevealed: Set<string>;
 }
 
@@ -86,6 +91,7 @@ export function deriveSnapshotAtBeat(timeline: TheaterTimeline, beatIndex: numbe
   let activeWhisper: StageStateSnapshot['activeWhisper'] = null;
   let activeLastWill: StageStateSnapshot['activeLastWill'] = null;
   let activeJail: StageStateSnapshot['activeJail'] = null;
+  let activeChallenge: StageStateSnapshot['activeChallenge'] = null;
 
   for (const c of timeline.cast) alive[c.seat_id] = true;
   const castBy = Object.fromEntries(timeline.cast.map((c) => [c.seat_id, c]));
@@ -99,6 +105,7 @@ export function deriveSnapshotAtBeat(timeline: TheaterTimeline, beatIndex: numbe
       }
       activeWhisper = null;
       activeLastWill = null;
+      activeChallenge = null;
       if (!b.phase.includes('Jail')) activeJail = null;
     } else if (b.kind === 'nomination' || b.kind === 'vote') {
       if (b.actor_seat && b.target_seat && b.meta?.verdict !== 'INNOCENT' && b.meta?.verdict !== 'ABSTAIN') {
@@ -130,6 +137,8 @@ export function deriveSnapshotAtBeat(timeline: TheaterTimeline, beatIndex: numbe
           text: b.kind === 'whisper_secret' ? b.text : prevText
         };
       }
+    } else if (b.kind === 'challenge' && b.actor_seat && b.target_seat) {
+      if (i === end) activeChallenge = { from: b.actor_seat, to: b.target_seat };
     } else if (b.kind === 'jail_chat' && b.actor_seat && b.target_seat) {
       if (i === end) {
         activeJail = {
@@ -142,7 +151,7 @@ export function deriveSnapshotAtBeat(timeline: TheaterTimeline, beatIndex: numbe
     }
   }
 
-  return { alive, revealedByTable, votes, activeWhisper, activeLastWill, activeJail, mayorRevealed };
+  return { alive, revealedByTable, votes, activeWhisper, activeLastWill, activeJail, activeChallenge, mayorRevealed };
 }
 
 export function formatBeatCaption(
@@ -170,6 +179,10 @@ export function formatBeatCaption(
                 ? 'Mayor Reveals'
                 : beat.kind === 'whisper_announce' || beat.kind === 'whisper_secret'
                   ? 'Private Whisper'
+                  : beat.kind === 'challenge'
+                    ? 'Challenge'
+                    : beat.kind === 'reply'
+                      ? 'Reply'
                   : beat.kind === 'nomination' || beat.kind === 'vote'
                     ? 'Vote Cast'
                     : beat.kind === 'phase'
@@ -188,7 +201,7 @@ export function formatBeatCaption(
   if (beat.kind === 'verdict') {
     return {
       channel,
-      headline: `${formatFaction(timeline.winner_faction)} Victory`,
+      headline: formatWinner(timeline.winner_faction, 'Victory'),
       body: formatReason(timeline.reason)
     };
   }
@@ -214,6 +227,7 @@ export function formatBeatCaption(
       Night0MafiaIntro: 'The Mafia meet in private to plan their opening bluffs.',
       DayDiscussion: `Day ${beat.day} begins. Players debate claims and look for contradictions.`,
       DayNomination: `Day ${beat.day} nominations open to put a suspect on trial.`,
+      DayReply: 'Challenged players answer in turn.',
       DayDefense: 'The accused takes the stand to defend themselves.',
       DayTrialVote: 'The table casts final Guilty or Innocent votes.',
       NightJail: 'The Jailor privately interrogates a detainee under cover of night.',
@@ -241,6 +255,9 @@ export function formatBeatCaption(
       headline,
       body: `${actor.display_name} nominated ${target.display_name} for trial.`
     };
+  }
+  if (beat.kind === 'challenge' && actor && target) {
+    return { channel, headline, body: `${actor.display_name} called on ${target.display_name}` };
   }
   if (beat.kind === 'mayor_reveal' && actor) {
     return {

@@ -1,22 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { fetchGames, fetchLeaderboard, fetchTimeline, labLogoUrl } from '$lib/api';
+  import { pickRated, type RatedBoard } from '$lib/leaderboard';
   import { formatCount, formatMatchTitle, formatReason, formatRuleset } from '$lib/format';
-  import type { BucketLeaderboard, GameSummary, TimelinePayload } from '$lib/types';
+  import type { GameSummary, TimelinePayload } from '$lib/types';
   import NoirTheater from '$lib/components/NoirTheater.svelte';
   import EloWhiskerChart from '$lib/components/EloWhiskerChart.svelte';
-  import ParetoScatter from '$lib/components/ParetoScatter.svelte';
 
   let games = $state<GameSummary[]>([]);
   let featuredTimeline = $state<TimelinePayload | null>(null);
   let selectedGameId = $state<string | null>(null);
-  let buckets = $state<BucketLeaderboard[]>([]);
-  let activeTier = $state('overall');
+  let board = $state<RatedBoard | null>(null);
   let loading = $state(true);
-
-  const selectedBucket = $derived(
-    buckets.find((b) => b.bucket_key === activeTier) ?? buckets.find((b) => b.bucket_key === 'overall') ?? buckets[0] ?? null
-  );
 
   async function selectGame(id: string): Promise<void> {
     selectedGameId = id;
@@ -39,7 +34,7 @@
         await selectGame(preferred.game_id);
       }
     }
-    if (lRes.status === 'fulfilled') buckets = lRes.value.buckets;
+    if (lRes.status === 'fulfilled') board = pickRated(lRes.value.buckets);
     loading = false;
   });
 </script>
@@ -58,42 +53,35 @@
       </h1>
       <p class="text-sm leading-relaxed text-[var(--ink-muted)] sm:text-base">
         Padrino puts frontier models at an anonymous Mafia and Town of Salem table. Scroll through any match
-        line by line with live win odds, or explore role-adjusted Elo rankings.
+        line by line with live win odds, or see the Elo leaderboard.
       </p>
     </div>
   </section>
 
-  <!-- Pareto Frontier First: Intelligence vs Cost -->
+  <!-- Rated leaderboard, top rows -->
   <section class="space-y-3">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex items-center gap-1.5">
-        {#each [
-          ['overall', 'Overall'],
-          ['tier:classic7_v1', 'Classic 7'],
-          ['tier:salem15_v1', 'Salem 15']
-        ] as [key, label]}
-          <button
-            type="button"
-            onclick={() => (activeTier = key)}
-            class="cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-semibold transition {activeTier === key
-              ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)]'
-              : 'border-[var(--rule)] bg-[var(--paper-elevated)] text-[var(--ink-muted)] hover:text-[var(--ink)]'}"
-          >
-            {label}
-          </button>
-        {/each}
-      </div>
+    <div class="flex flex-wrap items-baseline justify-between gap-2">
+      <h2 class="font-serif-display text-3xl tracking-tight">Leaderboard</h2>
       <a href="/leaderboard" class="text-xs font-semibold text-[var(--crimson)] hover:underline">
-        Full leaderboard & filters →
+        Full leaderboard →
       </a>
     </div>
 
-    {#if loading && (!selectedBucket || selectedBucket.rows.length === 0)}
-      <div class="editorial-card flex h-[320px] items-center justify-center text-sm text-[var(--ink-muted)]">
-        Loading Pareto frontier…
+    {#if loading}
+      <div class="editorial-card flex h-[200px] items-center justify-center text-sm text-[var(--ink-muted)]">
+        Loading the leaderboard…
       </div>
+    {:else if board && board.rows.length > 0}
+      <EloWhiskerChart rows={board.rows.slice(0, 5)} compact />
+      <p class="text-xs text-[var(--ink-muted)]">Bars are 95% ranges. Overlapping bars mean the order is not settled.</p>
     {:else}
-      <ParetoScatter rows={selectedBucket?.rows ?? []} />
+      <div class="editorial-card p-6 text-center">
+        <p class="font-serif-display text-2xl">No rated games have been played yet.</p>
+        <p class="mt-2 text-sm text-[var(--ink-muted)]">
+          The leaderboard appears after the first complete set of 21 games. The launch-season games can still be watched
+          below.
+        </p>
+      </div>
     {/if}
   </section>
 
@@ -135,15 +123,6 @@
         </p>
       </div>
     {/if}
-  </section>
-
-  <!-- Clean Top Models Snapshot -->
-  <section class="space-y-3">
-    <EloWhiskerChart
-      rows={selectedBucket?.rows.slice(0, 7) ?? []}
-      title="Top Frontier Models"
-      subtitle="1500 = average · bars show 95% confidence range"
-    />
   </section>
 
   <!-- Clean Match Archive -->

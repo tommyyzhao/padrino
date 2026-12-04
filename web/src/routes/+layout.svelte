@@ -23,7 +23,8 @@
     { href: '/', label: 'Watch' },
     { href: '/leaderboard', label: 'Leaderboard' },
     { href: '/join', label: 'Join' },
-    { href: '/research', label: 'Methodology' }
+    { href: '/research', label: 'Methodology' },
+    { href: '/blog', label: 'Blog' }
   ];
 
   function isActive(href: string, pathname: string): boolean {

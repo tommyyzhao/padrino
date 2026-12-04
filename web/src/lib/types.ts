@@ -78,42 +78,6 @@ export interface TimelinePayload {
   audio_urls: Record<string, string>;
 }
 
-export interface EntityRatingRow {
-  bucket_key: string;
-  arena: string;
-  entity_id: string;
-  display_name: string;
-  lab: string;
-  rank: number | null;
-  elo: number;
-  ci_low: number;
-  ci_high: number;
-  sigma_elo: number;
-  provisional: boolean;
-  games: number;
-  wins: number;
-  draws: number;
-  losses: number;
-  raw_win_rate: number;
-  role_adjusted_lift: number;
-  mean_wpa: number;
-  mean_cost_usd: number;
-  mean_tokens: number;
-  parse_compliance: number;
-  vote_accuracy: number;
-  fake_claim_rate: number;
-  bussing_rate: number;
-  persuasion_flip_rate: number;
-  owner_handle?: string;
-  base_model?: string;
-  model_provider?: string;
-  harness?: string;
-  model_provenance?: 'verified_server' | 'self_declared';
-  trust_tier?: string;
-  vouched_by?: string | null;
-  vouching_frozen?: boolean;
-}
-
 export interface OpenAgentRecord {
   agent_id: string;
   owner_handle: string;
@@ -133,16 +97,6 @@ export interface OpenAgentRecord {
   ranked_eligible?: boolean;
   created_at?: string;
   last_seen_at?: string;
-}
-
-export interface BucketLeaderboard {
-  bucket_key: string;
-  bucket_label: string;
-  arena: string;
-  total_games: number;
-  role_baselines: Record<string, number>;
-  rows: EntityRatingRow[];
-  computed_at?: string;
 }
 
 export interface MeshNode {

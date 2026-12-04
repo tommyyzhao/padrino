@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { seatRing, splitIntoTexts } from './stage';
+import { deriveSnapshotAtBeat, formatBeatCaption, seatRing, SPOKEN_KINDS, splitIntoTexts } from './stage';
+import { formatFaction, formatPhase, formatRuleset, formatTimelineTitle } from '../format';
 import { HATS, PROPS, resolvePersona, type PersonaRow } from './personas';
 import { GENESIS_HASH, verifyBundleHashChain, canonicalEventJson } from '../api';
-import type { GameBundleEvent } from '../types';
+import type { CastMember, GameBundleEvent, TheaterBeat, TheaterTimeline } from '../types';
 
 async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -79,6 +80,49 @@ describe('Texting-style speech', () => {
     expect(texts[0]).toMatch(/—$/);
     expect(texts.join(' ')).toBe(norm(run));
     expect(splitIntoTexts('x'.repeat(200), 140)).toEqual(['x'.repeat(200)]); // never cuts inside a word
+  });
+});
+
+describe('classic7_v2 beats', () => {
+  const cast = (id: string, name: string): CastMember => ({
+    seat_id: id, display_name: name, model_slug: 'm', model_label: 'M', lab: 'l', role: 'Villager',
+    faction: 'Town', archetype: '', voice_id: ''
+  });
+  const beat = (kind: string, over: Partial<TheaterBeat> = {}): TheaterBeat => ({
+    id: kind, sequence: 1, day: 1, phase: 'DayDiscussion', kind, visibility: 'Public', actor_seat: 'P01',
+    target_seat: 'P02', text: '', meta: {}, duration_ms: 1, t_start_ms: 0, drama_score: 0,
+    town_win_prob: 0.5, mafia_win_prob: 0.5, neutral_win_prob: 0, ...over
+  });
+  const tl = (beats: TheaterBeat[]): TheaterTimeline => ({
+    game_id: 'g', ruleset_id: 'classic7_v2', seed: 's', arena: 'RawModel', tip_hash: 'h', total_duration_ms: 1,
+    winner_faction: 'VOID', reason: 'x', cast: [cast('P01', 'Ann'), cast('P02', 'Bob')], beats
+  });
+  const castBy = { P01: cast('P01', 'Ann'), P02: cast('P02', 'Bob') };
+
+  it('captions a challenge as "X called on Y" and links the seats', () => {
+    const b = beat('challenge');
+    expect(formatBeatCaption(b, tl([b]), castBy, false).body).toBe('Ann called on Bob');
+    expect(deriveSnapshotAtBeat(tl([b]), 0).activeChallenge).toEqual({ from: 'P01', to: 'P02' });
+  });
+
+  it('speaks replies, labelled as replies', () => {
+    expect(SPOKEN_KINDS.has('reply')).toBe(true);
+    expect(SPOKEN_KINDS.has('challenge')).toBe(false);
+    const b = beat('reply', { actor_seat: 'P02', target_seat: null, text: 'Not me.' });
+    expect(formatBeatCaption(b, tl([b]), castBy, false)).toMatchObject({ channel: 'Reply', body: 'Not me.' });
+  });
+
+  it('does not throw on an unknown kind', () => {
+    const b = beat('future_kind', { text: 'hi' });
+    expect(formatBeatCaption(b, tl([b]), castBy, false).body).toBe('hi');
+    expect(() => deriveSnapshotAtBeat(tl([b]), 0)).not.toThrow();
+  });
+
+  it('labels the new phase, ruleset and void outcome', () => {
+    expect(formatPhase('DayReply')).toBe('Replies');
+    expect(formatRuleset('classic7_v2')).toBe('Classic 7 v2');
+    expect(formatFaction('VOID')).toBe('Void: not counted');
+    expect(formatTimelineTitle(tl([]))).toBe('Classic 7 v2 · Void: not counted');
   });
 });
 
