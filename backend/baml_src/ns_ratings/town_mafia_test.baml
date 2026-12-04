@@ -24,7 +24,13 @@ function tm_set_teams() -> (int[], int[])[] {
 }
 
 // sets x 21 games simulated from skills (logits) and Town baseline alpha.
-function tm_simulate(seed: string, sets: int, skills: float[], alpha: float) -> RatedGame[] {
+function tm_simulate(
+    seed: string,
+    sets: int,
+    skills: float[],
+    alpha: float,
+    protocol_version: string = "p1",
+) -> RatedGame[] {
     let rng = root.core.SeededRng.new(seed);
     let teams = tm_set_teams();
     let out: RatedGame[] = [];
@@ -36,11 +42,12 @@ function tm_simulate(seed: string, sets: int, skills: float[], alpha: float) -> 
             let mafia_mean = t.1.reduce((acc, i) -> { acc + skills[i] }, 0.0) / 2.0;
             let town_won = rng.next_float() < logistic(alpha + town_mean - mafia_mean);
             out.push(RatedGame {
-                game_id: `s${s}-g${gi}`,
-                set_id: `s${s}`,
+                game_id: `${protocol_version}-s${s}-g${gi}`,
+                set_id: `${protocol_version}-s${s}`,
                 town: t.0.map((i) -> { TM_MODELS[i] }),
                 mafia: t.1.map((i) -> { TM_MODELS[i] }),
                 town_score: if (town_won) { 1.0 } else { 0.0 },
+                protocol_version: protocol_version,
             });
             gi += 1;
         }
@@ -182,6 +189,7 @@ testset "TownMafia" {
                 town: ["a", "b"],
                 mafia: ["c"],
                 town_score: 1.0,
+                protocol_version: "p1",
             },
             RatedGame {
                 game_id: "g2",
@@ -189,6 +197,7 @@ testset "TownMafia" {
                 town: ["a", "c"],
                 mafia: ["b"],
                 town_score: 0.0,
+                protocol_version: "p1",
             },
             RatedGame {
                 game_id: "g3",
@@ -196,6 +205,7 @@ testset "TownMafia" {
                 town: ["b", "c"],
                 mafia: ["a"],
                 town_score: 0.5,
+                protocol_version: "p1",
             },
         ];
         let calls: map<string, root.llm.ModelReliability> = {
@@ -231,5 +241,14 @@ testset "TownMafia" {
             `scale: formula half-width of m0 minus m1 at 210 games = ${gap} Elo`,
         );
         assert.is_true(gap > 150.0 && gap < 240.0)
+    }
+
+    test "per-protocol Town baseline absorbs ruleset shift while sharing skill scale" {
+        let p1 = tm_simulate("tm-proto-a", 5, TM_TRUE, 1.5, protocol_version = "proto_a");
+        let p2 = tm_simulate("tm-proto-b", 5, TM_TRUE, -0.3, protocol_version = "proto_b");
+        let fit = fit_town_mafia(p1.concat(p2), prior_sd_elo = TM_FLAT_SD_ELO);
+        assert.is_true(fit.converged);
+        assert.is_true(tm_elo_of(fit, "m6") - tm_elo_of(fit, "m0") > 250.0);
+        assert.is_true(fit.alpha < 0.4)
     }
 }

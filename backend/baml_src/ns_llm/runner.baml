@@ -125,7 +125,6 @@ function invoke_seat_llm(
         model = model_slug,
         base_url = gateway_base_url,
         api_key = gateway_api_key,
-        headers = { "x-9router-token-saver": "off" },
         request_body = { "stream": false },
         temperature = temperature,
         top_p = top_p,
@@ -651,7 +650,7 @@ function run_live_match(
     let timeline = root.core.build_theater_timeline(state, cast);
     let wpa = root.ratings.compute_game_wpa(timeline);
 
-    // Optional Gemini TTS synthesis on top spoken/dramatic beats (direct Gemini key OR 9router /v1/audio/speech)
+    // Optional Gemini TTS synthesis on top spoken/dramatic beats (direct Gemini key OR OpenAI-compatible /v1/audio/speech)
     let audio_urls: map<string, string> = {};
     let direct_tts_key = match_spec.tts_api_key ?? "";
     if (match_spec.synthesize_tts) {

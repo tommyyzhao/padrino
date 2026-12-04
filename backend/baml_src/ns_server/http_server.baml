@@ -232,12 +232,12 @@ function run_mesh_worker_loop(
     edge_url: string,
     node_id: string,
     priority: int = 1,
-    gateway_url: string = "http://127.0.0.1:20128/v1",
+    gateway_url: string = "http://127.0.0.1:20130/v1",
     poll_interval_ms: int = 4000,
     max_iterations: int = 0,
 ) -> string throws never {
     let secret = root.storage.safe_env("PADRINO_MESH_SECRET") ?? "";
-    let gw_key = root.storage.safe_env("PADRINO_GATEWAY_API_KEY") ?? "local-9router";
+    let gw_key = root.storage.safe_env("PADRINO_GATEWAY_API_KEY") ?? "local-gateway";
     let tts_key = root.storage.safe_env("GEMINI_API_KEY")
         ?? root.storage.safe_env("PADRINO_TTS_GEMINI_API_KEY");
     let media = root.storage.MediaStore.from_env();

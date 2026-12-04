@@ -19,7 +19,8 @@ const LAB_LOGO_MAP: Record<string, string> = {
   meta: '/logos/muse-color.svg',
   zhipu: '/logos/zhipu-color.svg',
   qwen: '/logos/qwen-color.svg',
-  mistral: '/logos/mistral-color.svg'
+  mistral: '/logos/mistral-color.svg',
+  amazon: '/logos/amazon-color.svg'
 };
 
 export const LAB_COLOR_MAP: Record<string, string> = {

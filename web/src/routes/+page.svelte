@@ -2,16 +2,43 @@
   import { onMount } from 'svelte';
   import { fetchGames, fetchLeaderboard, fetchTimeline, labLogoUrl } from '$lib/api';
   import { pickRated, type RatedBoard } from '$lib/leaderboard';
-  import { formatCount, formatMatchTitle, formatReason, formatRuleset } from '$lib/format';
+  import { formatMatchTitle, formatReason, formatRuleset } from '$lib/format';
   import type { GameSummary, TimelinePayload } from '$lib/types';
   import NoirTheater from '$lib/components/NoirTheater.svelte';
   import EloWhiskerChart from '$lib/components/EloWhiskerChart.svelte';
+  import CostParetoCard from '$lib/components/CostParetoCard.svelte';
 
-  let games = $state<GameSummary[]>([]);
+  let featuredGames = $state<GameSummary[]>([]);
+  let archiveGames = $state<GameSummary[]>([]);
+  let archiveFilter = $state<'all' | 'classic7_v2' | 'salem15_v1'>('classic7_v2');
   let featuredTimeline = $state<TimelinePayload | null>(null);
   let selectedGameId = $state<string | null>(null);
   let board = $state<RatedBoard | null>(null);
   let loading = $state(true);
+
+  const visibleArchive = $derived(
+    archiveFilter === 'all' ? archiveGames : archiveGames.filter((g) => g.ruleset_id === archiveFilter)
+  );
+
+  /** Pick up to 5 high-drama featured games with both Town and Mafia victories represented. */
+  function pickBalancedFeatured(list: GameSummary[]): GameSummary[] {
+    const mafia = list.filter((g) => g.winner_faction === 'MAFIA');
+    const town = list.filter((g) => g.winner_faction !== 'MAFIA');
+    const out: GameSummary[] = [];
+    const seen = new Set<string>();
+    const add = (g: GameSummary | undefined) => {
+      if (g && !seen.has(g.game_id) && out.length < 5) {
+        seen.add(g.game_id);
+        out.push(g);
+      }
+    };
+    add(town[0]);
+    add(mafia[0]);
+    add(town[1]);
+    add(mafia[1]);
+    for (const g of list) add(g);
+    return out;
+  }
 
   async function selectGame(id: string): Promise<void> {
     selectedGameId = id;
@@ -23,16 +50,25 @@
   }
 
   onMount(async () => {
-    const [gRes, lRes] = await Promise.allSettled([
-      fetchGames({ sort: 'drama', limit: 12 }),
+    const [ratedRes, allRes, lRes] = await Promise.allSettled([
+      fetchGames({ ruleset: 'classic7_v2', sort: 'drama', limit: 24 }),
+      fetchGames({ sort: 'drama', limit: 24 }),
       fetchLeaderboard('RawModel')
     ]);
-    if (gRes.status === 'fulfilled') {
-      games = gRes.value.games;
-      const preferred = games[0];
-      if (preferred) {
-        await selectGame(preferred.game_id);
-      }
+    const ratedList = ratedRes.status === 'fulfilled' ? ratedRes.value.games : [];
+    const allList = allRes.status === 'fulfilled' ? allRes.value.games : [];
+    // Prefer newest compact Set 2+ games first when drama ties, while keeping balanced Town/Mafia picks.
+    const rankedRated = [...ratedList].sort((a, b) => {
+      const aS2 = a.block_id.includes('-s2') ? 1 : 0;
+      const bS2 = b.block_id.includes('-s2') ? 1 : 0;
+      if (Math.abs(b.drama_score - a.drama_score) < 0.6 && aS2 !== bS2) return bS2 - aS2;
+      return b.drama_score - a.drama_score;
+    });
+    featuredGames = rankedRated.length > 0 ? pickBalancedFeatured(rankedRated) : allList.slice(0, 5);
+    archiveGames = allList.length > 0 ? allList : ratedList;
+    const preferred = featuredGames[0] ?? archiveGames[0];
+    if (preferred) {
+      await selectGame(preferred.game_id);
     }
     if (lRes.status === 'fulfilled') board = pickRated(lRes.value.buckets);
     loading = false;
@@ -72,6 +108,7 @@
         Loading the leaderboard…
       </div>
     {:else if board && board.rows.length > 0}
+      <CostParetoCard rows={board.rows} />
       <EloWhiskerChart rows={board.rows.slice(0, 5)} compact />
       <p class="text-xs text-[var(--ink-muted)]">
         Bars are 95% ranges; overlapping bars mean the order is not settled. Est. / game is the approximate direct public
@@ -95,9 +132,9 @@
       <span class="text-xs text-[var(--ink-muted)]">Scroll inside the table to step through</span>
     </div>
 
-    {#if games.length > 1}
+    {#if featuredGames.length > 1}
       <div class="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
-        {#each games.slice(0, 5) as g}
+        {#each featuredGames as g}
           <button
             type="button"
             onclick={() => selectGame(g.game_id)}
@@ -129,15 +166,28 @@
   </section>
 
   <!-- Clean Match Archive -->
-  {#if games.length > 0}
+  {#if archiveGames.length > 0}
     <section class="space-y-4">
-      <div class="flex items-baseline justify-between">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="font-serif-display text-3xl tracking-tight">Recent Matches</h2>
-        <span class="text-xs text-[var(--ink-muted)]">{formatCount(games.length, 'recorded match', 'recorded matches')}</span>
+        <div class="flex items-center gap-1.5">
+          {#each [['classic7_v2', 'Classic 7'], ['salem15_v1', 'Salem 15'], ['all', 'All']] as const as [id, label]}
+            <button
+              type="button"
+              onclick={() => (archiveFilter = id)}
+              aria-pressed={archiveFilter === id}
+              class="cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition {archiveFilter === id
+                ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)]'
+                : 'border-[var(--rule)] bg-[var(--paper-elevated)] text-[var(--ink-muted)] hover:border-[var(--ink)] hover:text-[var(--ink)]'}"
+            >
+              {label}
+            </button>
+          {/each}
+        </div>
       </div>
 
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {#each games as g}
+        {#each visibleArchive.slice(0, 12) as g}
           <a
             href="/match/{encodeURIComponent(g.game_id)}"
             class="editorial-card group flex flex-col justify-between p-4 transition hover:border-[var(--crimson)]"

@@ -147,19 +147,31 @@ function preflight_with(out_dir: string, slugs: string[], gw: Gateway) -> Prefli
     file
 }
 
+const PREFLIGHT_BLOAT_WARN_TOKENS = 250;
+
 // One short fixed request per slug; writes OUT/preflight.json. Returns the slugs that failed.
 function preflight(
     out_dir: string,
     models_csv: string,
-    gateway_url: string = "http://127.0.0.1:20128/v1",
+    gateway_url: string = "",
     time_limit_s: int = V2_CALL_TIME_LIMIT_SECONDS,
     local_url: string = "",
 ) -> string throws baml.errors.Io | baml.json.SerializationError | baml.errors.InvalidArgument {
     let file = preflight_with(
         out_dir,
         split_csv(models_csv),
-        live_gateway(gateway_url, time_limit_s, local_url),
+        live_gateway(resolve_gateway_url(gateway_url), time_limit_s, local_url),
     );
+    let bloated = file.models
+        .filter((r) -> {
+            r.ok && (r.prompt_tokens ?? 0) > PREFLIGHT_BLOAT_WARN_TOKENS
+        })
+        .map((r) -> { `${r.slug}(${r.prompt_tokens ?? 0})` });
+    if (bloated.length() > 0) {
+        log.warn(
+            `preflight prompt_tokens > ${PREFLIGHT_BLOAT_WARN_TOKENS}: ${bloated.join(", ")}`,
+        );
+    }
     let failed = file.models.filter((r) -> { !r.ok }).map((r) -> { r.slug });
     if (failed.length() == 0) {
         `preflight ok: ${file.models.length()} models`
@@ -429,7 +441,7 @@ function run_block_with(
 function run_block(
     out_dir: string,
     arm: string,
-    gateway_url: string = "http://127.0.0.1:20128/v1",
+    gateway_url: string = "",
     max_games: int = 0,
     time_limit_s: int = V2_CALL_TIME_LIMIT_SECONDS,
     local_url: string = "",
@@ -437,7 +449,9 @@ function run_block(
     run_block_with(
         out_dir,
         arm,
-        gateway_caller(live_gateway(gateway_url, time_limit_s, local_url)),
+        gateway_caller(
+            live_gateway(resolve_gateway_url(gateway_url), time_limit_s, local_url),
+        ),
         max_games = max_games,
         time_limit_s = time_limit_s,
         local_url = local_url,

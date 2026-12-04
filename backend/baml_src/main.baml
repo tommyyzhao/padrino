@@ -64,7 +64,7 @@ function run_match(
         .split(",")
         .map((s) -> { s.trim() })
         .filter((s) -> { s.length() > 0 });
-    let gw_key = root.storage.safe_env("PADRINO_GATEWAY_API_KEY") ?? "local-9router";
+    let gw_key = root.storage.safe_env("PADRINO_GATEWAY_API_KEY") ?? "local-gateway";
     let tts_key = root.storage.safe_env("GEMINI_API_KEY")
         ?? root.storage.safe_env("PADRINO_TTS_GEMINI_API_KEY");
     let media = root.storage.MediaStore.from_env();

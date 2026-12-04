@@ -32,7 +32,11 @@
   function costTitle(r: RatedRow): string | undefined {
     if (r.est_cost_usd == null || r.est_cost_usd <= 0) return undefined;
     const mirror = formatEstCost(r.est_cost_usd * 7);
-    return `Approx. direct API list cost for 1 seat in a Classic 7 game (full 7-seat table: ${mirror})`;
+    const rates =
+      r.input_price_per_m != null && r.output_price_per_m != null
+        ? ` · list $${r.input_price_per_m.toFixed(2)}/$${r.output_price_per_m.toFixed(2)} per 1M`
+        : '';
+    return `Approx. direct API list cost for 1 seat in a Classic 7 game (7-seat mirror: ${mirror}${rates})`;
   }
 </script>
 

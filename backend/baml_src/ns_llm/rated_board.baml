@@ -36,6 +36,8 @@ class RatedRow {
     avg_input_tokens: float,
     avg_output_tokens: float,
     est_cost_usd: float?,
+    input_price_per_m: float?,
+    output_price_per_m: float?,
 }
 
 class ModelTokenAcc {
@@ -49,11 +51,11 @@ class ModelTokenAvg {
     avg_input_tokens: float,
     avg_output_tokens: float,
     est_cost_usd: float?,
+    input_price_per_m: float?,
+    output_price_per_m: float?,
 }
 
-// Self-calibrating per-model token & approximate direct-API cost per seat-game across complete sets.
-// Within each set, input tokens/call are capped at the set's lowest model mean input/call so coding-plan
-// gateway wrappers do not inflate pay-per-token estimates, while exact observed output tokens are kept.
+// Per-model average tokens and estimated direct API list cost per seat-game across complete sets.
 function per_model_token_stats(sets: RatedSet[]) -> map<string, ModelTokenAvg> throws never {
     let totals: map<string, ModelTokenAcc> = {};
     for (let s in sets) {
@@ -160,6 +162,8 @@ function per_model_token_stats(sets: RatedSet[]) -> map<string, ModelTokenAvg> t
             avg_input_tokens: in_g,
             avg_output_tokens: out_g,
             est_cost_usd: est_cost,
+            input_price_per_m: pricing?.input_per_million,
+            output_price_per_m: pricing?.output_per_million,
         });
     }
     out
@@ -235,6 +239,7 @@ function rated_game(g: GameFile) -> root.ratings.RatedGame throws baml.errors.In
         town: slugs_of(root.core.Faction.Town),
         mafia: slugs_of(root.core.Faction.Mafia),
         town_score: town_score(g),
+        protocol_version: g.protocol_version,
     }
 }
 
@@ -287,6 +292,8 @@ function build_rated_board(sets: RatedSet[], computed_at: string, seed: string) 
                     avg_input_tokens: ts?.avg_input_tokens ?? 0.0,
                     avg_output_tokens: ts?.avg_output_tokens ?? 0.0,
                     est_cost_usd: ts?.est_cost_usd,
+                    input_price_per_m: ts?.input_price_per_m,
+                    output_price_per_m: ts?.output_price_per_m,
                 }
             })
     };

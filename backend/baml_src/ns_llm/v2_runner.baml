@@ -33,8 +33,15 @@ class WaveReport {
 
 type WaveSink = (WaveReport) -> void throws unknown;
 
-// The gateway reads this header; without it it adds its own style instructions to every prompt.
-const TOKEN_SAVER_HEADER = "x-9router-token-saver";
+const DEFAULT_GATEWAY_URL = "http://127.0.0.1:20130/v1";
+
+function resolve_gateway_url(explicit_url: string) -> string throws never {
+    if (explicit_url.trim().length() > 0) {
+        explicit_url.trim()
+    } else {
+        root.storage.safe_env("PADRINO_GATEWAY_URL") ?? DEFAULT_GATEWAY_URL
+    }
+}
 
 // What a model caller gets for one attempt.
 class SeatCall {
@@ -131,7 +138,6 @@ function gateway_chat(gw: Gateway, body: ChatBody) -> GatewayAnswer throws unkno
         { "content-type": "application/json" }
     } else {
         {
-            TOKEN_SAVER_HEADER: "off",
             "content-type": "application/json",
             "authorization": `Bearer ${gw.key}`,
         }

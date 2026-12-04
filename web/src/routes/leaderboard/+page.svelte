@@ -165,8 +165,8 @@
         <li>Games stopped by a provider outage are void, replayed, and listed below.</li>
         <li>
           <strong>Est. / game</strong> is the approximate direct public API list cost (uncached) for one seat of that model
-          in a Classic 7 game, computed from each set's unwrapped Padrino prompt tokens plus the model's exact observed
-          completion/thinking tokens. Multiply by 7 for a full mirror table; prompt caching typically reduces input cost further.
+          in a Classic 7 game, computed from average per-game input and output tokens. Multiply by 7 for a full mirror
+          table; prompt caching reduces input cost further.
         </li>
       </ul>
     </section>

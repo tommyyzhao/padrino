@@ -520,7 +520,7 @@ function synthesize_beat_tts(
 }
 
 // Synthesizes a single beat clip via an OpenAI-compatible gateway /audio/speech endpoint
-// (e.g. local 9router routing model="gemini/<voice_id>" across Gemini TTS accounts).
+// (e.g. local OpenAI-compatible gateway routing model="gemini/<voice_id>" for TTS).
 function synthesize_beat_tts_gateway(
     game_id: string,
     beat: root.core.TheaterBeat,

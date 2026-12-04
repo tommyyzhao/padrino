@@ -290,10 +290,7 @@ function scripted_turn_from_dossier(dossier: string) -> V2TurnOutput {
 function fake_transport(key: string, void_first_game: string) -> Transport {
     let counter = FakeCounter { game_calls: 0 };
     (req: baml.http.Request) -> HttpReply {
-        if (
-            req.headers.get("authorization") != `Bearer ${key}`
-                || req.headers.get("x-9router-token-saver") != "off"
-        ) {
+        if (req.headers.get("authorization") != `Bearer ${key}`) {
             return HttpReply {
                 status: 401,
                 body: "{}",
@@ -420,7 +417,6 @@ testset "ChatV2Prompt" {
             "mlx-community/gemma-4-12B-it-4bit",
         );
         assert.equal(local.headers.get("authorization"), null);
-        assert.equal(local.headers.get("x-9router-token-saver"), null);
         assert.is_true(!baml.json.stringify(local.headers).includes(TEST_KEY));
         assert.equal((local.timeout?.to_seconds() ?? -1n).to_int(), 180);
         let remote = sent[1];
@@ -430,7 +426,22 @@ testset "ChatV2Prompt" {
             "cerebras/gpt-oss-120b",
         );
         assert.equal(remote.headers.get("authorization"), `Bearer ${TEST_KEY}`);
-        assert.equal(remote.headers.get("x-9router-token-saver"), "off")
+    }
+
+    test "system prompt stays byte-identical across phases for prompt caching" {
+        let brief = v2_rules_brief("classic7_v2", false, 600);
+        let m1 = DecideV2Turn@spec("Night0MafiaIntro", brief, "PHASE: Night 0")
+            .prompt()
+            .messages();
+        let m2 = DecideV2Turn@spec("DayDiscussion", brief, "PHASE: Day 1")
+            .prompt()
+            .messages();
+        assert.equal(m1[0].role, "system");
+        assert.equal(m2[0].role, "system");
+        assert.equal(m1[0].content, m2[0].content);
+        assert.is_true(m1[0].content.includes("action"));
+        assert.is_true(!m1[0].content.includes("Night0MafiaIntro"));
+        assert.is_true(m2[1].content.includes("DayDiscussion"));
     }
 
     test "a local/ slug with no local_url throws before any call" {

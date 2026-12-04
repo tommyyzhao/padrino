@@ -22,6 +22,7 @@ class RatedGame {
     town: string[],
     mafia: string[],
     town_score: float,
+    protocol_version: string,
 }
 
 class EloRow {
@@ -210,25 +211,44 @@ function fit_town_mafia(
             names.set(m, true);
         }
     }
+    let proto_names: map<string, bool> = {};
+    for (let g in games) {
+        proto_names.set(g.protocol_version, true);
+    }
+    let protocols = if (proto_names.keys().length() > 0) {
+        proto_names.keys().sort_by_key((p) -> { p })
+    } else {
+        [""]
+    };
+    let proto_index: map<string, int> = {};
+    let pi = 0;
+    while (pi < protocols.length()) {
+        proto_index.set(protocols[pi], pi);
+        pi += 1;
+    }
+    let p_count = protocols.length();
+
     let models = names.keys().sort_by_key((m) -> { m });
     let index: map<string, int> = {};
     let k = 0;
     while (k < models.length()) {
-        index.set(models[k], k + 1);
+        index.set(models[k], p_count + k);
         k += 1;
     }
 
     let sd = prior_sd_elo / ELO_PER_LOGIT;
-    let mean = [0.0].concat(models.map((m) -> {
+    let alpha_means = baml.Array.filled(p_count, 0.0);
+    let alpha_precs = baml.Array.filled(p_count, 1.0 / (ALPHA_PRIOR_SD * ALPHA_PRIOR_SD));
+    let mean = alpha_means.concat(models.map((m) -> {
         ((prior_elo.get(m) ?? ELO_CENTRE) - ELO_CENTRE) / ELO_PER_LOGIT
     }));
-    let prec =
-        [1.0 / (ALPHA_PRIOR_SD * ALPHA_PRIOR_SD)].concat(models.map((m) -> { 1.0 / (sd * sd) }));
+    let prec = alpha_precs.concat(models.map((m) -> { 1.0 / (sd * sd) }));
     let rows = games.map((g) -> {
         let nt = g.town.length() * 1.0;
         let nm = g.mafia.length() * 1.0;
+        let a_idx = proto_index.get(g.protocol_version) ?? 0;
         DesignRow {
-            idx: [0].concat(g.town.map((m) -> { index[m] })).concat(
+            idx: [a_idx].concat(g.town.map((m) -> { index[m] })).concat(
                 g.mafia.map((m) -> { index[m] }),
             ),
             coef: [1.0].concat(g.town.map((m) -> { 1.0 / nt })).concat(
@@ -271,12 +291,14 @@ function fit_town_mafia(
     let cov_full = inv;
     TownMafiaFit {
         models: models,
-        alpha: fitted[0],
+        alpha: fitted[p_count - 1],
         elo: baml.Array.generate(models.length(), (i) -> {
-            ELO_CENTRE + ELO_PER_LOGIT * fitted[i + 1]
+            ELO_CENTRE + ELO_PER_LOGIT * fitted[p_count + i]
         }),
         cov: baml.Array.generate(models.length(), (a) -> {
-            baml.Array.generate(models.length(), (b) -> { cov_full[a + 1][b + 1] })
+            baml.Array.generate(models.length(), (b) -> {
+                cov_full[p_count + a][p_count + b]
+            })
         }),
         converged: converged,
         iterations: iterations,

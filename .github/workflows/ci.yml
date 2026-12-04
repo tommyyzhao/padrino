@@ -6,20 +6,32 @@ on:
   pull_request:
     branches: [main, v2/baml-platform]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   baml-backend:
     name: BAML Core, Ratings, Desk & Pack
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Cache BAML Toolchain
+        id: baml-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.baml
+          key: baml-0.26-${{ runner.os }}
       - name: Install BAML 0.26.x Toolchain
-        run: |
-          curl -fsSL https://pkg.boundaryml.com/install.sh | sh
-          echo "$HOME/.baml/bin" >> "$GITHUB_PATH"
+        if: steps.baml-cache.outputs.cache-hit != 'true'
+        run: curl -fsSL https://pkg.boundaryml.com/install.sh | sh
+      - name: Add BAML to PATH
+        run: echo "$HOME/.baml/bin" >> "$GITHUB_PATH"
       - name: BAML Format, Typecheck, Test & CI Verify
         working-directory: backend
         run: |
           baml --version
+          baml fmt --check baml_src
           baml check
           baml test
           baml run ci_verify
@@ -30,8 +42,8 @@ jobs:
           baml pack -f serve -f worker -f run_match -f init_db -f recompute_ratings -f ci_verify -o dist/padrino
           ./dist/padrino --help
 
-  web-and-edge:
-    name: SvelteKit Noir Theater & Cloudflare Edge
+  web:
+    name: SvelteKit Noir Theater
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -41,15 +53,32 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Build & Test Web App
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install, Check, Test & Build Web App
         working-directory: web
         run: |
           pnpm install --frozen-lockfile || pnpm install
           pnpm check
           pnpm test
           pnpm build
-      - name: Typecheck Cloudflare Edge Worker
+
+  edge:
+    name: Cloudflare Edge Worker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: edge/pnpm-lock.yaml
+      - name: Install, Typecheck & Test Edge Worker
         working-directory: edge
         run: |
           pnpm install --frozen-lockfile || pnpm install
           pnpm check
+          pnpm test

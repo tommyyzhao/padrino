@@ -18,6 +18,8 @@ export interface RatedRow {
   avg_input_tokens?: number;
   avg_output_tokens?: number;
   est_cost_usd?: number | null;
+  input_price_per_m?: number | null;
+  output_price_per_m?: number | null;
 }
 
 export interface RatedBoard {

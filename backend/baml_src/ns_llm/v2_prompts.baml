@@ -25,7 +25,6 @@ function DecideV2Turn(phase: string, rules_brief: string, dossier: string) -> V2
     prompt: `
         ${role("system")}
         You are a player in Padrino, a hidden-role social deduction game. Your goal: win for your faction.
-        Current phase: ${phase}.
 
         ${rules_brief}
 
@@ -37,10 +36,12 @@ function DecideV2Turn(phase: string, rules_brief: string, dossier: string) -> V2
         - Refer to players ONLY by their in-game names (never seat numbers or codes).
         - Write in English.
 
+        ${ctx.output_format()}
+
         ${role("user")}
         ${dossier}
 
-        ${ctx.output_format()}
+        Phase: ${phase}.
     `
 }
 
