@@ -468,7 +468,12 @@ function compute_multi_bucket_suite(
     bootstrap_samples: int = 40,
     provisional_threshold: int = PROVISIONAL_MIN_GAMES,
 ) -> BucketLeaderboard[] throws baml.errors.InvalidArgument {
-    let arena_recs = records.filter((r) -> { r.arena == arena });
+    // Legacy v1 multi-bucket suite only scores v1 rulesets; rated classic7_v2 rows
+    // use the Town/Mafia solver (rated:classic7_v2) and must never fold into v1 buckets.
+    let arena_recs = records.filter((r) -> {
+        r.arena == arena
+            && (r.ruleset_id == root.core.CLASSIC7_ID || r.ruleset_id == root.core.SALEM15_ID)
+    });
     let out: BucketLeaderboard[] = [
         compute_bucket_leaderboard(
             arena_recs,

@@ -280,4 +280,73 @@ testset "RatingsRigor" {
             f.kind == "OPPOSING_FACTION_COLLUSION" && f.subject == "agent-a>>sybil-b"
         }))
     }
+
+    test "Legacy v1 multi-bucket suite excludes rated classic7_v2 rows" {
+        let v1_rec = SeatPerformance {
+            game_id: "v1-g1",
+            block_id: "v1-b1",
+            ruleset_id: root.core.CLASSIC7_ID,
+            arena: "RawModel",
+            entity_id: "v1-model-a",
+            display_name: "V1 Model A",
+            lab: "test",
+            role: "Villager",
+            faction: "Town",
+            archetype: "Rhetoric",
+            won: 1.0,
+            cost_usd: 0.01,
+            tokens: 1000,
+            parse_ok: true,
+            timed_out: false,
+            wpa: 0.1,
+            votes_cast: 1,
+            votes_on_evil: 1,
+            fake_claims_made: 0,
+            fake_claims_believed: 0,
+            bussed_teammate: 0,
+            persuasion_flips: 0,
+        };
+        let v1_rec_b = SeatPerformance {
+            ...v1_rec,
+            entity_id: "v1-model-b",
+            display_name: "V1 Model B",
+            role: "MafiaGoon",
+            faction: "Mafia",
+            archetype: "Deception",
+            won: 0.0,
+        };
+        let v2_rec = SeatPerformance {
+            ...v1_rec,
+            game_id: "v2-rated-g1",
+            block_id: "rated-set-1",
+            ruleset_id: root.core.CLASSIC7_V2_ID,
+            entity_id: "v2-rated-only-model",
+            display_name: "V2 Rated Only",
+        };
+
+        let suite_only_v1 = compute_multi_bucket_suite(
+            [v1_rec, v1_rec_b],
+            "RawModel",
+            bootstrap_samples = 10,
+            provisional_threshold = 1,
+        );
+        let suite_mixed = compute_multi_bucket_suite(
+            [v1_rec, v1_rec_b, v2_rec],
+            "RawModel",
+            bootstrap_samples = 10,
+            provisional_threshold = 1,
+        );
+
+        let overall_v1 = suite_only_v1.find((b) -> { b.bucket_key == "overall" });
+        let overall_mixed = suite_mixed.find((b) -> { b.bucket_key == "overall" });
+        assert.is_true(overall_v1 != null && overall_mixed != null);
+        assert.equal(overall_mixed?.total_games ?? -1, 1);
+        assert.equal(
+            overall_mixed?.total_games ?? -1,
+            overall_v1?.total_games ?? -2,
+        );
+        let has_v2 =
+            (overall_mixed?.rows ?? []).some((r) -> { r.entity_id == "v2-rated-only-model" });
+        assert.is_true(!has_v2)
+    }
 }
