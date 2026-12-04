@@ -185,6 +185,7 @@ class TryResult {
     attempt: CallTry,
     out: V2TurnOutput?,
     action: root.core.ActionKind?,
+    target_seat: string?,
 }
 
 function failed_try(outcome: string, answer: GatewayAnswer?, latency_ms: int) -> TryResult {
@@ -198,6 +199,7 @@ function failed_try(outcome: string, answer: GatewayAnswer?, latency_ms: int) ->
         },
         out: null,
         action: null,
+        target_seat: null,
     }
 }
 
@@ -248,17 +250,18 @@ function try_once(
         },
     };
     let kind: root.core.ActionKind? = parse_v2_action(out.action, call.obs.phase);
+    let resolved_target = resolve_v2_target_seat(call.obs, out.target);
     // A challenge that is not allowed (closed round, challenges off, bad or missing target) is
     // ignored as the engine would: the message stands, as Noop with no target.
     if (
         kind == root.core.ActionKind.Challenge
             && call.obs.phase == root.core.PhaseKind.DayDiscussion
-            && !v2_answer_legal(call.obs, root.core.ActionKind.Challenge, out.target_seat)
+            && !v2_answer_legal(call.obs, root.core.ActionKind.Challenge, resolved_target)
     ) {
         kind = root.core.ActionKind.Noop;
-        out.target_seat = null;
+        resolved_target = null;
     }
-    if (kind == null || !v2_answer_legal(call.obs, kind, out.target_seat)) {
+    if (kind == null || !v2_answer_legal(call.obs, kind, resolved_target)) {
         return failed_try("unusable_answer", answer, ms);
     }
     TryResult {
@@ -271,19 +274,21 @@ function try_once(
         },
         out: out,
         action: kind,
+        target_seat: resolved_target,
     }
 }
 
 function v2_submission(
     seat_id: string,
     action: root.core.ActionKind,
+    target_seat: string?,
     out: V2TurnOutput?,
     reason: string?,
 ) -> root.core.TurnSubmission {
     root.core.TurnSubmission {
         actor_seat: seat_id,
         action: action,
-        target_seat: out?.target_seat,
+        target_seat: target_seat,
         secondary_target: null,
         public_message: out?.public_message ?? "",
         private_message: out?.private_message ?? "",
@@ -332,17 +337,16 @@ class V2Game {
         throws baml.errors.InvalidArgument
             | reflect.errors.CompilationError
             | ai.errors.PromptRenderError
-            | baml.json.SerializationError
     {
         let mem = self.memory.get(seat_id) ?? "";
         let obs = root.core.build_observation(self.state, seat_id, memory = mem);
-        let obs_json = baml.json.stringify(obs);
-        if (!root.core.assert_payload_identity_safe(obs_json)) {
+        let dossier = render_v2_observation(obs);
+        if (!root.core.assert_payload_identity_safe(dossier)) {
             throw baml.errors.InvalidArgument {
                 message: `observation for ${seat_id} carries identity keys`,
             };
         }
-        let spec = DecideV2Turn@spec(obs.phase.to_string(), self.brief, obs_json);
+        let spec = DecideV2Turn@spec(obs.phase.to_string(), self.brief, dossier);
         let slug = self.cast.get(seat_id) ?? "";
         let call = SeatCall {
             slug: slug,
@@ -395,9 +399,15 @@ class V2Game {
         };
         let kind = last.action;
         let submission = if (kind != null) {
-            v2_submission(seat_id, kind, last.out, null)
+            v2_submission(seat_id, kind, last.target_seat, last.out, null)
         } else {
-            v2_submission(seat_id, root.core.fallback_action(obs.phase), null, outcome)
+            v2_submission(
+                seat_id,
+                root.core.fallback_action(obs.phase),
+                null,
+                null,
+                outcome,
+            )
         };
         let next_mem = match (last.out) {
             null => mem,
@@ -539,12 +549,7 @@ class V2Game {
         }
     }
 
-    function night(self, day: int, rng: root.core.SeededRng) -> void {
-        root.core.advance_phase(self.state, root.core.PhaseKind.NightMafiaChat, day);
-        self.mafia_chat(day);
-        if (self.over()) {
-            return;
-        }
+    function night_actions(self, day: int, rng: root.core.SeededRng) -> void {
         root.core.advance_phase(self.state, root.core.PhaseKind.NightActions, day);
         let actors = self.state.seats
             .filter((s) -> {
@@ -562,6 +567,15 @@ class V2Game {
             by_seat.set(sub.actor_seat, sub);
         }
         root.core.commit_night_resolution(self.state, self.spec, by_seat, rng);
+    }
+
+    function night(self, day: int, rng: root.core.SeededRng) -> void {
+        root.core.advance_phase(self.state, root.core.PhaseKind.NightMafiaChat, day);
+        self.mafia_chat(day);
+        if (self.over()) {
+            return;
+        }
+        self.night_actions(day, rng);
     }
 }
 
@@ -616,9 +630,17 @@ function run_v2_game(
     };
     let rng = root.core.SeededRng.new(`${plan.seed}:night_rng`);
 
-    //# Night 0: Mafia chat only
+    //# Opening Night (Night 0): Mafia chat, then opening night actions (kill, protect, check)
+    // so Day 1 opens with a real night result and Sheriff clue instead of blind greetings.
     g.mafia_chat(0);
+    if (!g.over()) {
+        g.night_actions(0, rng);
+    }
     let day = 1;
+    state.day = day;
+    if (!g.over()) {
+        root.core.finalize_if_terminal(state, g.spec);
+    }
     while (day <= g.spec.max_days && !g.over()) {
         //# Day: discussion rounds with replies, then the trial
         g.discussion(day);

@@ -482,13 +482,21 @@ testset "ProtocolV2Memory" {
 
         let d1 = day_digest(g, 1);
         assert.equal(obs.day_digests[0], d1);
+        let n1 = g.seats[0].display_name;
+        let n2 = g.seats[1].display_name;
+        let n3 = g.seats[2].display_name;
+        let n4 = g.seats[3].display_name;
+        let n5 = g.seats[4].display_name;
         assert.contains(d1, "Day 1");
-        assert.contains(d1, "P01 challenged P02");
-        assert.contains(d1, "P01 nominated P03");
-        assert.contains(d1, "P04 nominated P03");
-        assert.contains(d1, "P01 GUILTY");
-        assert.contains(d1, "P05 INNOCENT");
-        assert.contains(d1, "P03 died");
+        assert.contains(d1, `${n1} challenged ${n2}`);
+        assert.contains(d1, `${n1} nominated ${n3}`);
+        assert.contains(d1, `${n4} nominated ${n3}`);
+        assert.contains(d1, `${n1} GUILTY`);
+        assert.contains(d1, `${n5} INNOCENT`);
+        assert.contains(d1, `${n3} died`);
+        assert.is_true(
+            !d1.includes("P01") && !d1.includes("P02") && !d1.includes("P03"),
+        );
         let p03_role = g.seats[2].role.to_string();
         assert.contains(d1, p03_role);
         // Only Public events: no private failure, diary or chat text.

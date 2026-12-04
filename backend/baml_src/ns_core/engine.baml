@@ -994,35 +994,48 @@ function advance_phase(
     });
 }
 
-// One digest line for a Public event, or null when the event is not part of the digest.
-function digest_line(ev: GameEvent) -> string? throws never {
-    let actor = ev.actor_seat ?? "?";
-    let target = ev.target_seat ?? "?";
+// One digest line for a Public event using character names (never raw seat IDs), or null.
+function digest_line(state: GameState, ev: GameEvent) -> string? throws never {
+    let name_of = (sid: string?) -> string {
+        match (sid) {
+            null => "?",
+            let s: string => find_seat(state.seats, s)?.display_name ?? s,
+        }
+    };
+    let actor = name_of(ev.actor_seat);
+    let target = name_of(ev.target_seat);
     match (ev.event_type) {
         "ChallengeIssued" => `${actor} challenged ${target}`,
         "NominationSubmitted" => `${actor} nominated ${target}`,
         "TrialVoteSubmitted" =>
             `Vote on ${target}: ${actor} ${ev.data.get("verdict") ?? "ABSTAIN"}`,
+        "NightResolved" => if (ev.data.get("death_count") == "0") {
+            "Nobody died overnight."
+        } else {
+            null
+        },
         "PlayerEliminated" => {
             let role = ev.data.get("revealed_role") ?? "role hidden";
-            `${target} died (${ev.data.get("cause") ?? "unknown"}), revealed ${role}`
+            let tgt_name = ev.data.get("display_name") ?? target;
+            `${tgt_name} died (${ev.data.get("cause") ?? "unknown"}), revealed ${role}`
         },
         _ => null,
     }
 }
 
-// Engine-written summary of one day for v2 memory: challenge pairs, nominations, every trial
-// vote, deaths with the revealed role. Built from Public events only: it goes to every seat.
+// Engine-written summary of one day (or Night 0 when day == 0) for v2 memory: challenge pairs,
+// nominations, every trial vote, deaths with the revealed role, or overnight saves.
 function day_digest(state: GameState, day: int) -> string throws never {
+    let label = if (day == 0) { "Night 0" } else { `Day ${day}` };
     let lines = state.events
         .filter((e) -> {
             e.day == day && e.visibility == EventVisibility.Public
         })
-        .filter_map((e) -> { digest_line(e) });
+        .filter_map((e) -> { digest_line(state, e) });
     if (lines.length() == 0) {
-        return `Day ${day}: nothing recorded.`;
+        return `${label}: nothing recorded.`;
     }
-    `Day ${day}:\n${lines.join("\n")}`
+    `${label}:\n${lines.join("\n")}`
 }
 
 // Identity-blind fail-closed observation builder for a specific seat.
@@ -1150,6 +1163,15 @@ function build_observation(state: GameState, seat_id: string, memory: string = "
     };
     let day_digests: string[] = [];
     if (chat_v2) {
+        let has_n0_outcome = state.day >= 1
+            && state.events.some((e) -> {
+                e.day == 0
+                    && e.visibility == EventVisibility.Public
+                    && (e.event_type == "NightResolved" || e.event_type == "PlayerEliminated")
+            });
+        if (has_n0_outcome) {
+            day_digests.push(day_digest(state, 0));
+        }
         let d = 1;
         while (d < state.day) {
             day_digests.push(day_digest(state, d));

@@ -122,6 +122,14 @@ function model_visual_meta(slug: string, duplicate_index: int = 0) -> ModelVisua
             voice_id: "Fenrir",
             voice_style: "quick, eager, high energy",
         }
+    } else if (lower.includes("mistral-large-4")) {
+        ModelVisualMeta {
+            model_slug: slug,
+            display_label: "Mistral Large 4",
+            lab: "mistral",
+            voice_id: "Charon",
+            voice_style: "commanding, deliberate, cool authority",
+        }
     } else if (lower.includes("mistral-medium-3-5")) {
         ModelVisualMeta {
             model_slug: slug,
@@ -133,7 +141,11 @@ function model_visual_meta(slug: string, duplicate_index: int = 0) -> ModelVisua
     } else if (lower.includes("glm")) {
         ModelVisualMeta {
             model_slug: slug,
-            display_label: "GLM 5.3 Flash",
+            display_label: if (lower.includes("flash")) {
+                "GLM 5.3 Flash"
+            } else {
+                "GLM 5.3"
+            },
             lab: "zhipu",
             voice_id: "Laomedeia",
             voice_style: "upbeat, fast talker who fills every silence",

@@ -33,6 +33,7 @@ export const LAB_COLOR_MAP: Record<string, string> = {
   zhipu: '#3859FF',
   qwen: '#615CED',
   mistral: '#FA520F',
+  amazon: '#FF9900',
   moonshot: '#8B7AE8',
   community: '#B37D1E'
 };

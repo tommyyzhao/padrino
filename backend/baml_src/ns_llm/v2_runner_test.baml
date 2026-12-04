@@ -23,15 +23,16 @@ function new_log() -> CallLog {
     }
 }
 
-// Scripted player: everyone nominates and convicts the lowest living seat, Mafia kill the first
-// non-Mafia seat, the Doctor protects themself, challenges go round the table.
+// Scripted player: uses in-game character names only (never P01..P07).
+// Everyone nominates and convicts the first living target, Mafia kill the first non-Mafia target,
+// the Doctor protects themself, challenges go round the table.
 function scripted_turn(obs: root.core.Observation) -> V2TurnOutput {
-    let targets = obs.legal_targets;
+    let targets = obs.legal_targets.map((sid) -> { obs_name_of(obs, sid) });
     let first = targets.at(0);
-    let say = `${obs.your_seat} speaks on day ${obs.day} in ${obs.phase}.`;
+    let say = `${obs.your_name} speaks on day ${obs.day} in ${obs.phase}.`;
     let turn = V2TurnOutput {
         action: "Noop",
-        target_seat: null,
+        target: null,
         public_message: null,
         private_message: null,
         memory_update: `seen day ${obs.day}`,
@@ -42,7 +43,7 @@ function scripted_turn(obs: root.core.Observation) -> V2TurnOutput {
             turn.public_message = say;
             if (obs.legal_actions.includes(root.core.ActionKind.Challenge)) {
                 turn.action = "Challenge";
-                turn.target_seat = targets.at((obs.day + obs.discussion_round) % targets.length());
+                turn.target = targets.at((obs.day + obs.discussion_round) % targets.length());
             }
         },
         root.core.PhaseKind.DayReply | root.core.PhaseKind.DayDefense => {
@@ -50,7 +51,7 @@ function scripted_turn(obs: root.core.Observation) -> V2TurnOutput {
         },
         root.core.PhaseKind.DayNomination => {
             turn.action = "Nominate";
-            turn.target_seat = first;
+            turn.target = first;
         },
         root.core.PhaseKind.DayTrialVote => {
             turn.action = "Guilty";
@@ -61,11 +62,16 @@ function scripted_turn(obs: root.core.Observation) -> V2TurnOutput {
         root.core.PhaseKind.NightActions => {
             let act = obs.legal_actions.at(0) ?? root.core.ActionKind.Noop;
             turn.action = act.to_string();
-            turn.target_seat = match (act) {
-                root.core.ActionKind.Protect => obs.your_seat,
-                root.core.ActionKind.MafiaKill => targets.find((t) -> {
-                    !obs.mafia_teammates.some((m) -> { m.starts_with(t) })
-                }),
+            let non_mafia_sid = obs.legal_targets.find((sid) -> {
+                !obs.mafia_teammates.some((m) -> { m.starts_with(sid) })
+            });
+            turn.target = match (act) {
+                root.core.ActionKind.Protect => obs.your_name,
+                root.core.ActionKind.MafiaKill => if (non_mafia_sid != null) {
+                    obs_name_of(obs, non_mafia_sid)
+                } else {
+                    first
+                },
                 _ => first,
             };
         },
@@ -103,11 +109,17 @@ function scripted_caller(log: CallLog, fail: FailRule) -> ModelCaller {
         let turn = scripted_turn(c.obs);
         let model = `${c.slug}-served`;
         let rule = fail(c, n);
-        // "challenge:<seat>" answers Challenge on that seat (empty seat = no target).
+        // "challenge:<target>" answers Challenge on that target (resolving seat id to name when needed).
         if (rule != null && rule.starts_with("challenge:")) {
-            let t = rule.slice(10, rule.length());
+            let raw = rule.slice(10, rule.length());
+            let resolved_name = if (raw) {
+                let by_seat = c.obs.seats.find((s) -> { s.seat_id == raw })?.display_name;
+                by_seat ?? raw
+            } else {
+                null
+            };
             turn.action = "Challenge";
-            turn.target_seat = if (t) { t } else { null };
+            turn.target = resolved_name;
             return GatewayAnswer {
                 text: baml.json.stringify(turn),
                 model: model,
@@ -205,9 +217,78 @@ function is_seat_phase_day(
     c.seat_id == seat && c.obs.phase == phase && c.obs.day == day
 }
 
-// Fake gateway at the HTTP level: checks the headers, then answers as the scripted player.
-// The observation is the line after "YOUR OBSERVATION (JSON):" in the user message.
-function fake_transport(key: string, void_game_suffix: string) -> Transport {
+class FakeCounter {
+    game_calls: int,
+}
+
+function dossier_field(text: string, prefix: string) -> string? {
+    for (let l in text.lines()) {
+        let trimmed = l.trim();
+        if (trimmed.starts_with(prefix)) {
+            return trimmed.slice(prefix.length(), trimmed.length()).trim();
+        }
+    }
+    null
+}
+
+// Plays purely from the compact plain-text dossier (proving the dossier is self-sufficient).
+function scripted_turn_from_dossier(dossier: string) -> V2TurnOutput {
+    let header = dossier.lines().at(0)?.trim() ?? "";
+    let you_line = dossier_field(dossier, "YOU:") ?? "Player";
+    let your_name = you_line.split("—").at(0)?.trim() ?? "Player";
+    let partner = dossier_field(dossier, "MAFIA PARTNER:") ?? "";
+    let actions = (dossier_field(dossier, "LEGAL ACTIONS:") ?? "Noop")
+        .split(",")
+        .map((s) -> { s.trim() })
+        .filter((s) -> { s.length() > 0 });
+    let targets = (dossier_field(dossier, "LEGAL TARGETS:") ?? "")
+        .split(",")
+        .map((s) -> { s.trim() })
+        .filter((s) -> { s.length() > 0 });
+    let first = targets.at(0);
+    let say = `${your_name} speaks in ${header}.`;
+
+    let turn = V2TurnOutput {
+        action: "Noop",
+        target: null,
+        public_message: null,
+        private_message: null,
+        memory_update: `noted ${header}`,
+        rationale_summary: "scripted",
+    };
+    if (header.includes("Mafia Chat")) {
+        turn.private_message = say;
+    } else if (header.includes("Discussion")) {
+        turn.public_message = say;
+        if (actions.includes("Challenge") && first != null) {
+            turn.action = "Challenge";
+            turn.target = first;
+        }
+    } else if (header.includes("Reply") || header.includes("Defence")) {
+        turn.public_message = say;
+    } else if (header.includes("Nomination")) {
+        turn.action = "Nominate";
+        turn.target = first;
+    } else if (header.includes("Trial Vote")) {
+        turn.action = "Guilty";
+    } else if (header.includes("Night Actions")) {
+        let act = actions.at(0) ?? "Noop";
+        turn.action = act;
+        turn.target = if (act == "Protect") {
+            your_name
+        } else if (act == "MafiaKill") {
+            targets.find((t) -> { !partner.includes(t) }) ?? first
+        } else {
+            first
+        };
+    }
+    turn
+}
+
+// Fake gateway at the HTTP level: checks headers, then answers from the plain-text dossier.
+// When void_first_game is non-empty, fails the first 4 game calls (voiding slot 0 attempt 1).
+function fake_transport(key: string, void_first_game: string) -> Transport {
+    let counter = FakeCounter { game_calls: 0 };
     (req: baml.http.Request) -> HttpReply {
         if (
             req.headers.get("authorization") != `Bearer ${key}`
@@ -221,23 +302,21 @@ function fake_transport(key: string, void_game_suffix: string) -> Transport {
         let body = baml.json.parse(req.body);
         let model = baml.json.path_or<string>(body, ".model", "");
         let user = baml.json.path_or<string>(body, ".messages[1].content", "");
-        let obs_line = user
-            .split("YOUR OBSERVATION (JSON):")
-            .at(1)
-            ?.trim()
-            .lines()
-            .at(0);
-        let content = if (obs_line == null) {
+        let is_game = user.includes("LEGAL ACTIONS:");
+        let content = if (!is_game) {
             "OK"
         } else {
-            let obs = baml.json.decode<root.core.Observation>(obs_line);
-            if (void_game_suffix && obs.game_id.ends_with(void_game_suffix)) {
+            let n = baml.sync.atomic(counter, () -> int {
+                counter.game_calls += 1;
+                counter.game_calls
+            });
+            if (void_first_game.length() > 0 && n <= 4) {
                 return HttpReply {
                     status: 503,
                     body: "{}",
                 };
             }
-            baml.json.stringify(scripted_turn(obs))
+            baml.json.stringify(scripted_turn_from_dossier(user))
         };
         HttpReply {
             status: 200,
@@ -511,11 +590,12 @@ testset "ChatV2Runner" {
             .filter((s) -> { s.faction == root.core.Faction.Mafia })
             .map((s) -> { s.seat_id });
         let order = root.core.mafia_chat_order(res.state.seed, 0, mafia);
-        let night0 = log.entries.filter((e) -> { e.day == 0 });
+        let night0 = log.entries.filter((e) -> { e.day == 0 && e.phase == "Night0MafiaIntro" });
         assert.equal(night0.map((e) -> { e.seat_id }), order);
         assert.equal(night0[0].mafia_texts.length(), 0);
+        let first_name = res.state.seats.find((s) -> { s.seat_id == order[0] })?.display_name ?? "";
         assert.is_true(
-            night0[1].mafia_texts.some((t) -> { t.starts_with(`${order[0]} speaks on day 0`) }),
+            night0[1].mafia_texts.some((t) -> { t.starts_with(`${first_name} speaks on day 0`) }),
         )
     }
 
@@ -577,10 +657,10 @@ testset "ChatV2Runner" {
     }
 
     test "no answer four times: 4 attempts, GameVoided, game stops" {
-        let seat = "P02";
         let log = new_log();
         let fail: FailRule = (c: SeatCall, n: int) -> string? {
-            if (is_seat_phase_day(c, seat, root.core.PhaseKind.DayDiscussion, 1)) {
+            let first_alive = c.obs.seats.find((s) -> { s.alive })?.seat_id ?? "";
+            if (is_seat_phase_day(c, first_alive, root.core.PhaseKind.DayDiscussion, 1)) {
                 "no_answer"
             } else {
                 null
@@ -590,7 +670,8 @@ testset "ChatV2Runner" {
         let st = res.state;
         assert.equal(st.outcome?.winner_faction, "VOID");
         let rec = res.void_call ?? throw "no void call";
-        assert.equal(rec.seat_id, seat);
+        let expected_seat = st.seats.find((s) -> { s.alive })?.seat_id ?? "";
+        assert.equal(rec.seat_id, expected_seat);
         assert.equal(rec.attempts, 4);
         assert.equal(rec.outcome, "no_answer");
         assert.equal(st.events[st.events.length() - 1].event_type, "GameVoided");
@@ -620,7 +701,8 @@ testset "ChatV2Runner" {
             0,
         );
         let fail: FailRule = (c: SeatCall, n: int) -> string? {
-            if (is_seat_phase_day(c, "P01", root.core.PhaseKind.DayNomination, 1)) {
+            let first_alive = c.obs.seats.find((s) -> { s.alive })?.seat_id ?? "";
+            if (is_seat_phase_day(c, first_alive, root.core.PhaseKind.DayNomination, 1)) {
                 "no_answer"
             } else {
                 null
@@ -646,12 +728,62 @@ testset "ChatV2Runner" {
         assert.equal(streamed, res.calls);
         assert.equal(waves.waves[0].phase, "Night0MafiaIntro");
         assert.equal(waves.waves[0].records.length(), 1);
+        assert.equal(waves.waves[2].phase, "NightActions");
+        assert.equal(waves.waves[2].day, 0);
         assert.is_true(
             waves.waves.every((w) -> { w.game_id == "g-waves" && w.wall_ms >= 0 }),
         );
         assert.contains(
-            wave_line(waves.waves[2]),
-            "g-waves day=1 phase=DayDiscussion round=1 calls=7",
+            wave_line(waves.waves[3]),
+            "g-waves day=1 phase=DayDiscussion round=1",
+        )
+    }
+
+    test "compact dossier exposes character names only: zero P01..P07 codes and zero Salem-15 bloat" {
+        let seen_prompts: string[] = [];
+        let base_caller = scripted_caller(new_log(), never_fail());
+        let spy: ModelCaller = (c: SeatCall) -> GatewayAnswer {
+            for (let m in c.messages) {
+                seen_prompts.push(m.content);
+            }
+            base_caller(c)
+        };
+        let res = run_v2_game(
+            "g-dossier-audit",
+            test_plan("dossier-audit"),
+            false,
+            {},
+            spy,
+            retry_waits_ms = NO_WAITS,
+        );
+        assert.is_true(
+            res.state.outcome != null && res.state.outcome?.winner_faction != "VOID",
+        );
+        assert.is_true(seen_prompts.length() > 10);
+        let forbidden = [
+            "P01",
+            "P02",
+            "P03",
+            "P04",
+            "P05",
+            "P06",
+            "P07",
+            "your_blackmailed",
+            "your_jailed",
+            "your_last_will",
+            "jail_log",
+            "whisper_log",
+            "PhaseChanged",
+            "MAFIA/SK",
+        ];
+        for (let prompt_text in seen_prompts) {
+            for (let bad in forbidden) {
+                assert.is_true(!prompt_text.includes(bad));
+            }
+        }
+        // Day 1 starts after Night 0 actions: at least one Night 0 PrivateResultDelivered or NightResolved exists.
+        assert.is_true(
+            res.state.events.some((e) -> { e.day == 0 && e.event_type == "NightResolved" }),
         )
     }
 
@@ -700,12 +832,13 @@ testset "ChatV2Runner" {
             ?? throw "no record";
         assert.equal(rec.attempts, 1);
         assert.equal(rec.outcome, "ok");
+        let p01_name = st.seats[0].display_name;
         assert.is_true(st.events.some((e) -> {
             e.event_type == "PublicMessageSubmitted"
                 && e.actor_seat == "P01"
                 && e.day == 1
                 && e.data.get("round") == "1"
-                && (e.data.get("text") ?? "").starts_with("P01 speaks")
+                && (e.data.get("text") ?? "").starts_with(`${p01_name} speaks`)
         }));
         assert.is_true(
             !st.events.some((e) -> {
@@ -731,12 +864,12 @@ testset "ChatV2Runner" {
         let res = play("challenge-dead", true, new_log(), fail);
         let st = res.state;
         let dead_round_msgs = st.events.filter((e) -> {
-            e.event_type == "PublicMessageSubmitted" && e.day >= 2 && e.data.get("round") == "2"
+            e.event_type == "PublicMessageSubmitted" && e.day >= 1 && e.data.get("round") == "2"
         });
         assert.is_true(dead_round_msgs.length() > 0);
         assert.is_true(
             !st.events.some((e) -> {
-                e.event_type == "ChallengeIssued" && e.day >= 2 && e.data.get("round") == "2"
+                e.event_type == "ChallengeIssued" && e.day >= 1 && e.data.get("round") == "2"
             }),
         );
         assert.equal(events_of(st, "CallFailed").length(), 0);

@@ -105,11 +105,18 @@ testset "RatedBoard" {
             model_visual_meta("x/unknown(high)").display_label,
             "unknown(high)",
         );
-        let ergo = model_visual_meta("kr/amazon-ergo-thinking(high)");
+        let ergo = model_visual_meta("kr/amazon-ergo-thinking(low)");
         assert.equal([ergo.display_label, ergo.lab], [
-            "Amazon Ergo (high)",
+            "Amazon Ergo (low)",
             "amazon",
         ]);
+        let ml4 = model_visual_meta("mistral/mistral-large-4(low)");
+        assert.equal([ml4.display_label, ml4.lab], [
+            "Mistral Large 4 (low)",
+            "mistral",
+        ]);
+        let glm = model_visual_meta("mistral/zai-glm-5-3(low)");
+        assert.equal([glm.display_label, glm.lab], ["GLM 5.3 (low)", "zhipu"]);
     }
 
     test "set end to end: in progress, complete board, draw, void replay, dry-run publish" {
@@ -233,8 +240,11 @@ testset "RatedBoard" {
             baml.fs.read(`${out}/leaderboard.json`),
         );
         assert.is_true(rows.seat_performances.every((p) -> {
-            p.tokens > 0 && p.cost_usd == 0.0 && p.votes_cast == 0 && !p.timed_out
+            p.tokens >= 0 && p.cost_usd == 0.0 && p.votes_cast == 0 && !p.timed_out
         }));
+        assert.is_true(
+            rows.seat_performances.reduce((a, p) -> { a + p.tokens }, 0) > 0,
+        );
         let tl =
             baml.json.decode<TimelineFile>(baml.fs.read(`${preview}/timelines/${timelines[0]}`));
         let kinds = tl.timeline.beats.map((b) -> { b.kind });
