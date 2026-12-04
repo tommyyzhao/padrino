@@ -33,6 +33,136 @@ class RatedRow {
     draws: int,
     calls: int,
     failed_calls: int,
+    avg_input_tokens: float,
+    avg_output_tokens: float,
+    est_cost_usd: float?,
+}
+
+class ModelTokenAcc {
+    games: int,
+    calls: int,
+    in_tok: float,
+    out_tok: float,
+}
+
+class ModelTokenAvg {
+    avg_input_tokens: float,
+    avg_output_tokens: float,
+    est_cost_usd: float?,
+}
+
+// Self-calibrating per-model token & approximate direct-API cost per seat-game across complete sets.
+// Within each set, input tokens/call are capped at the set's lowest model mean input/call so coding-plan
+// gateway wrappers do not inflate pay-per-token estimates, while exact observed output tokens are kept.
+function per_model_token_stats(sets: RatedSet[]) -> map<string, ModelTokenAvg> throws never {
+    let totals: map<string, ModelTokenAcc> = {};
+    for (let s in sets) {
+        let counted = counted_games(s);
+        if (counted.length() != s.plan.games.length()) {
+            continue;
+        }
+        let set_acc: map<string, ModelTokenAcc> = {};
+        for (let g in counted) {
+            for (let sid in g.cast.keys()) {
+                let slug = g.cast.get(sid) ?? "";
+                if (slug.length() == 0) {
+                    continue;
+                }
+                let cur = set_acc.get(slug)
+                    ?? ModelTokenAcc {
+                        games: 0,
+                        calls: 0,
+                        in_tok: 0.0,
+                        out_tok: 0.0,
+                    };
+                set_acc.set(slug, ModelTokenAcc {
+                    ...cur,
+                    games: cur.games + 1,
+                });
+            }
+            for (let c in g.calls) {
+                let slug = g.cast.get(c.seat_id) ?? c.requested_model;
+                if (slug.length() == 0) {
+                    continue;
+                }
+                let cur = set_acc.get(slug)
+                    ?? ModelTokenAcc {
+                        games: 0,
+                        calls: 0,
+                        in_tok: 0.0,
+                        out_tok: 0.0,
+                    };
+                set_acc.set(slug, ModelTokenAcc {
+                    games: cur.games,
+                    calls: cur.calls + 1,
+                    in_tok: cur.in_tok + (c.prompt_tokens ?? 0) * 1.0,
+                    out_tok: cur.out_tok + (c.completion_tokens ?? 0) * 1.0,
+                });
+            }
+        }
+        let min_in_per_call: float? = null;
+        for (let slug in set_acc.keys()) {
+            let acc = set_acc[slug];
+            if (acc.calls > 0 && acc.in_tok > 0.0) {
+                let rate = acc.in_tok / (acc.calls * 1.0);
+                if (min_in_per_call == null || rate < min_in_per_call) {
+                    min_in_per_call = rate;
+                }
+            }
+        }
+        for (let slug in set_acc.keys()) {
+            let acc = set_acc[slug];
+            let clean_in = if (min_in_per_call != null && acc.calls > 0) {
+                let cap = min_in_per_call * (acc.calls * 1.0);
+                if (acc.in_tok > cap) {
+                    cap
+                } else {
+                    acc.in_tok
+                }
+            } else {
+                acc.in_tok
+            };
+            let prev = totals.get(slug)
+                ?? ModelTokenAcc {
+                    games: 0,
+                    calls: 0,
+                    in_tok: 0.0,
+                    out_tok: 0.0,
+                };
+            totals.set(slug, ModelTokenAcc {
+                games: prev.games + acc.games,
+                calls: prev.calls + acc.calls,
+                in_tok: prev.in_tok + clean_in,
+                out_tok: prev.out_tok + acc.out_tok,
+            });
+        }
+    }
+    let out: map<string, ModelTokenAvg> = {};
+    for (let slug in totals.keys()) {
+        let t = totals[slug];
+        let in_g = if (t.games > 0) {
+            t.in_tok / (t.games * 1.0)
+        } else {
+            0.0
+        };
+        let out_g = if (t.games > 0) {
+            t.out_tok / (t.games * 1.0)
+        } else {
+            0.0
+        };
+        let pricing = model_list_pricing(slug);
+        let est_cost: float? = if (pricing != null && t.games > 0 && (in_g > 0.0 || out_g > 0.0)) {
+            (in_g * pricing.input_per_million + out_g * pricing.output_per_million) / 1000000.0
+        } else {
+            null
+        };
+        out.set(slug, ModelTokenAvg {
+            avg_input_tokens: in_g,
+            avg_output_tokens: out_g,
+            est_cost_usd: est_cost,
+        });
+    }
+    out
 }
 
 class RatedBoard {
@@ -125,6 +255,7 @@ function build_rated_board(sets: RatedSet[], computed_at: string, seed: string) 
             in_progress += counted.length();
         }
     }
+    let token_stats = per_model_token_stats(sets);
     let rows: RatedRow[] = if (complete.length() == 0) {
         []
     } else {
@@ -137,6 +268,7 @@ function build_rated_board(sets: RatedSet[], computed_at: string, seed: string) 
             )
             .map((r) -> {
                 let meta = model_visual_meta(r.model);
+                let ts = token_stats.get(r.model);
                 RatedRow {
                     entity_id: r.model,
                     display_name: meta.display_label,
@@ -152,6 +284,9 @@ function build_rated_board(sets: RatedSet[], computed_at: string, seed: string) 
                     draws: r.draws,
                     calls: r.calls,
                     failed_calls: r.failed_calls,
+                    avg_input_tokens: ts?.avg_input_tokens ?? 0.0,
+                    avg_output_tokens: ts?.avg_output_tokens ?? 0.0,
+                    est_cost_usd: ts?.est_cost_usd,
                 }
             })
     };

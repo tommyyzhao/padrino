@@ -3,8 +3,12 @@ import {
   axisBounds,
   axisTicks,
   barsOverlap,
+  formatEstCents,
+  formatEstCost,
   formatPercent,
+  formatTokenCompact,
   formatWon,
+  paretoFrontier,
   pickRated,
   reliability,
   settledAbove,
@@ -88,5 +92,30 @@ describe('bars', () => {
     const t = axisTicks(b);
     expect(t.length).toBeGreaterThan(1);
     expect(t.length).toBeLessThanOrEqual(9);
+  });
+});
+
+describe('cost estimates', () => {
+  it('formats costs and tokens cleanly', () => {
+    expect(formatEstCost(null)).toBe('—');
+    expect(formatEstCost(0)).toBe('—');
+    expect(formatEstCost(0.0087)).toBe('~$0.0087');
+    expect(formatEstCost(0.0324)).toBe('~$0.032');
+    expect(formatEstCost(0.184)).toBe('~$0.18');
+    expect(formatEstCents(0.0087)).toBe('0.87¢');
+    expect(formatEstCents(0.0324)).toBe('3.2¢');
+    expect(formatEstCents(0.184)).toBeNull();
+    expect(formatTokenCompact(23800)).toBe('23.8k');
+    expect(formatTokenCompact(850)).toBe('850');
+    expect(formatTokenCompact(0)).toBe('—');
+  });
+  it('identifies the Elo-vs-cost Pareto frontier', () => {
+    const f = paretoFrontier([
+      row({ entity_id: 'cheap-low', elo: 1450, est_cost_usd: 0.005 }),
+      row({ entity_id: 'mid-best', elo: 1800, est_cost_usd: 0.009 }),
+      row({ entity_id: 'pricey-dominated', elo: 1700, est_cost_usd: 0.06 }),
+      row({ entity_id: 'unpriced', elo: 1900, est_cost_usd: null })
+    ]);
+    expect([...f]).toEqual(['cheap-low', 'mid-best']);
   });
 });

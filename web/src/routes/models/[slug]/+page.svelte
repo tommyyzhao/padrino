@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import { fetchLeaderboard, fetchModelDossier, labLogoUrl } from '$lib/api';
   import { formatProvenanceLabel, formatRole, formatRuleset, formatTrustLineage } from '$lib/format';
-  import { pickRated, type RatedRow } from '$lib/leaderboard';
+  import { formatEstCost, pickRated, type RatedRow } from '$lib/leaderboard';
   import type { OpenAgentRecord } from '$lib/types';
   import EloWhiskerChart from '$lib/components/EloWhiskerChart.svelte';
 
@@ -68,7 +68,13 @@
               </span>
             </div>
             <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--ink-muted)]">
-              {#if rated}<span>{rated.games} rated {rated.games === 1 ? 'game' : 'games'}</span>{/if}
+              {#if rated}
+                <span>{rated.games} rated {rated.games === 1 ? 'game' : 'games'}</span>
+                {#if rated.est_cost_usd != null && rated.est_cost_usd > 0}
+                  <span>·</span>
+                  <span>Est. <strong class="font-mono-tabular text-[var(--ink)]">{formatEstCost(rated.est_cost_usd)}</strong> / seat-game</span>
+                {/if}
+              {/if}
               {#if agent}
                 {#if rated}<span>·</span>{/if}
                 <span>Owner: <strong class="text-[var(--ink)]">@{agent.owner_handle}</strong></span>

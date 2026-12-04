@@ -117,6 +117,23 @@ testset "RatedBoard" {
         ]);
         let glm = model_visual_meta("mistral/zai-glm-5-3(low)");
         assert.equal([glm.display_label, glm.lab], ["GLM 5.3 (low)", "zhipu"]);
+        let ds_p = model_list_pricing("ocg/deepseek-v4.1-flash(low)");
+        assert.equal([ds_p?.input_per_million, ds_p?.output_per_million], [
+            0.15,
+            0.60,
+        ]);
+        let glm_p = model_list_pricing("mistral/zai-glm-5-3(low)");
+        assert.equal([glm_p?.input_per_million, glm_p?.output_per_million], [
+            1.40,
+            4.40,
+        ]);
+        let glmf_p = model_list_pricing("mistral/zai-glm-5-3-flash(low)");
+        assert.equal([glmf_p?.input_per_million, glmf_p?.output_per_million], [
+            0.15,
+            0.50,
+        ]);
+        assert.is_true(model_list_pricing("local/gemma-4-12b-q4") == null);
+        assert.is_true(model_list_pricing("unknown/foo") == null);
     }
 
     test "set end to end: in progress, complete board, draw, void replay, dry-run publish" {

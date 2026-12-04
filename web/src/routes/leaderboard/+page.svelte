@@ -5,6 +5,7 @@
   import { formatComputed, pickRated, voidReasonText, type RatedBoard } from '$lib/leaderboard';
   import type { OpenAgentRecord } from '$lib/types';
   import EloWhiskerChart from '$lib/components/EloWhiskerChart.svelte';
+  import CostParetoCard from '$lib/components/CostParetoCard.svelte';
 
   let arena = $state('RawModel');
   let board = $state<RatedBoard | null>(null);
@@ -131,6 +132,8 @@
 
     <EloWhiskerChart rows={board.rows} />
 
+    <CostParetoCard rows={board.rows} />
+
     <section class="editorial-card space-y-3 p-5 sm:p-6">
       <h2 class="font-serif-display text-2xl">How to read this</h2>
       <ul class="list-disc space-y-1.5 pl-5 text-sm leading-relaxed text-[var(--ink-muted)]">
@@ -160,6 +163,11 @@
           models is the Mafia team once.
         </li>
         <li>Games stopped by a provider outage are void, replayed, and listed below.</li>
+        <li>
+          <strong>Est. / game</strong> is the approximate direct public API list cost (uncached) for one seat of that model
+          in a Classic 7 game, computed from each set's unwrapped Padrino prompt tokens plus the model's exact observed
+          completion/thinking tokens. Multiply by 7 for a full mirror table; prompt caching typically reduces input cost further.
+        </li>
       </ul>
     </section>
 

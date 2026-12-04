@@ -231,6 +231,74 @@ function model_visual_meta(slug: string, duplicate_index: int = 0) -> ModelVisua
     }
 }
 
+// Public API list prices in USD per 1M uncached tokens (Dec 2026 rate cards).
+// Used solely to display transparent approximate direct-API cost per seat-game on the leaderboard.
+class ModelPricing {
+    input_per_million: float,
+    output_per_million: float,
+}
+
+function model_list_pricing(slug: string) -> ModelPricing? throws never {
+    let lower = slug.to_lower_case();
+    if (lower.starts_with("local/")) {
+        null
+    } else if (lower.includes("deepseek") && lower.includes("flash")) {
+        // DeepSeek V4.1 Flash off-peak list price ($0.15 / $0.60; peak is 2x).
+        ModelPricing {
+            input_per_million: 0.15,
+            output_per_million: 0.60,
+        }
+    } else if (lower.includes("muse-spark")) {
+        // Meta Muse Spark standard API ($1.25 / $4.25; Contributor tier $0.10 / $0.20).
+        ModelPricing {
+            input_per_million: 1.25,
+            output_per_million: 4.25,
+        }
+    } else if (lower.includes("muse") && lower.includes("ember")) {
+        ModelPricing {
+            input_per_million: 0.10,
+            output_per_million: 0.50,
+        }
+    } else if (lower.includes("glm") && lower.includes("flash")) {
+        ModelPricing {
+            input_per_million: 0.15,
+            output_per_million: 0.50,
+        }
+    } else if (lower.includes("glm")) {
+        ModelPricing {
+            input_per_million: 1.40,
+            output_per_million: 4.40,
+        }
+    } else if (lower.includes("haiku")) {
+        ModelPricing {
+            input_per_million: 0.10,
+            output_per_million: 0.50,
+        }
+    } else if (lower.includes("amazon-ergo")) {
+        ModelPricing {
+            input_per_million: 1.00,
+            output_per_million: 3.00,
+        }
+    } else if (lower.includes("minimax") && lower.includes("flash")) {
+        ModelPricing {
+            input_per_million: 0.15,
+            output_per_million: 0.60,
+        }
+    } else if (lower.includes("mistral-large-4")) {
+        ModelPricing {
+            input_per_million: 0.70,
+            output_per_million: 2.10,
+        }
+    } else if (lower.includes("mistral-medium-3-5")) {
+        ModelPricing {
+            input_per_million: 1.50,
+            output_per_million: 7.50,
+        }
+    } else {
+        null
+    }
+}
+
 class TtsClipResult {
     beat_id: string,
     clip_hash: string,

@@ -73,7 +73,10 @@
       </div>
     {:else if board && board.rows.length > 0}
       <EloWhiskerChart rows={board.rows.slice(0, 5)} compact />
-      <p class="text-xs text-[var(--ink-muted)]">Bars are 95% ranges. Overlapping bars mean the order is not settled.</p>
+      <p class="text-xs text-[var(--ink-muted)]">
+        Bars are 95% ranges; overlapping bars mean the order is not settled. Est. / game is the approximate direct public
+        API list cost for one seat.
+      </p>
     {:else}
       <div class="editorial-card p-6 text-center">
         <p class="font-serif-display text-2xl">No rated games have been played yet.</p>

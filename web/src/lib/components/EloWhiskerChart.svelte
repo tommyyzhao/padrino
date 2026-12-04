@@ -3,7 +3,10 @@
   import {
     axisBounds,
     axisTicks,
+    formatEstCents,
+    formatEstCost,
     formatPercent,
+    formatTokenCompact,
     formatWon,
     reliability,
     settledAbove,
@@ -12,7 +15,7 @@
 
   interface Props {
     rows: RatedRow[];
-    /** Home page version: Elo and bar only. */
+    /** Home page version: Elo, bar, and approx. cost per game. */
     compact?: boolean;
   }
 
@@ -20,24 +23,31 @@
 
   const bounds = $derived(axisBounds(rows));
   const ticks = $derived(axisTicks(bounds));
+  const hasCost = $derived(rows.some((r) => r.est_cost_usd != null && r.est_cost_usd > 0));
 
   function pct(val: number): number {
     return ((val - bounds.min) / Math.max(1, bounds.max - bounds.min)) * 100;
   }
+
+  function costTitle(r: RatedRow): string | undefined {
+    if (r.est_cost_usd == null || r.est_cost_usd <= 0) return undefined;
+    const mirror = formatEstCost(r.est_cost_usd * 7);
+    return `Approx. direct API list cost for 1 seat in a Classic 7 game (full 7-seat table: ${mirror})`;
+  }
 </script>
 
 <div class="editorial-card overflow-x-auto">
-  <table class="w-full text-left text-sm {compact ? 'min-w-[520px]' : 'min-w-[860px]'}">
+  <table class="w-full text-left text-sm {compact ? 'min-w-[580px]' : 'min-w-[940px]'}">
     <caption class="sr-only">
-      Models ranked by Elo, highest first. Each row gives the 95% range of the Elo. A row marked as not settled has a
-      range that overlaps the row below it.
+      Models ranked by Elo, highest first. Each row gives the 95% range of the Elo and approximate direct-API cost per
+      game. A row marked as not settled has a range that overlaps the row below it.
     </caption>
     <thead class="border-b border-[var(--rule)] bg-[var(--paper-subtle)] text-xs font-semibold text-[var(--ink-muted)]">
       <tr>
         <th scope="col" class="px-3 py-3">Rank</th>
         <th scope="col" class="px-3 py-3">Model</th>
         <th scope="col" class="px-3 py-3 text-right">Elo (95% range)</th>
-        <th scope="col" class="w-[34%] px-3 py-3">
+        <th scope="col" class="w-[30%] px-3 py-3">
           <span class="sr-only">Bar for the 95% range</span>
           <div class="relative mx-4 h-4" aria-hidden="true">
             {#each ticks as t}
@@ -48,6 +58,15 @@
             {/each}
           </div>
         </th>
+        {#if hasCost}
+          <th
+            scope="col"
+            class="px-3 py-3 text-right whitespace-nowrap"
+            title="Approx. direct API list cost for 1 seat of this model in a Classic 7 game (uncached)"
+          >
+            Est. / game
+          </th>
+        {/if}
         {#if !compact}
           <th scope="col" class="px-3 py-3 text-right">Games</th>
           <th scope="col" class="px-3 py-3 text-right">Won as Town</th>
@@ -61,6 +80,7 @@
         {@const logo = labLogoUrl(r.lab)}
         {@const color = LAB_COLOR_MAP[r.lab.toLowerCase()] ?? '#8f1626'}
         {@const unsettled = i < rows.length - 1 && !settledAbove(rows, i)}
+        {@const cents = formatEstCents(r.est_cost_usd)}
         <tr class="hover:bg-[var(--paper-subtle)]/60">
           <td class="px-3 py-3 font-mono-tabular font-semibold text-[var(--ink-muted)]">{i + 1}</td>
           <td class="px-3 py-3">
@@ -97,6 +117,18 @@
               ></span>
             </div>
           </td>
+          {#if hasCost}
+            <td class="px-3 py-3 text-right font-mono-tabular whitespace-nowrap" title={costTitle(r)}>
+              <span class="text-xs font-semibold">{formatEstCost(r.est_cost_usd)}</span>
+              {#if !compact && r.avg_input_tokens && r.avg_output_tokens}
+                <span class="block text-[10px] text-[var(--ink-muted)]">
+                  {formatTokenCompact(r.avg_input_tokens)} in · {formatTokenCompact(r.avg_output_tokens)} out
+                </span>
+              {:else if cents}
+                <span class="block text-[10px] text-[var(--ink-muted)]">{cents} / seat</span>
+              {/if}
+            </td>
+          {/if}
           {#if !compact}
             <td class="px-3 py-3 text-right font-mono-tabular">{r.games}</td>
             <td class="px-3 py-3 text-right font-mono-tabular">{formatWon(r.town_wins, r.town_games)}</td>

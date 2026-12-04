@@ -15,6 +15,9 @@ export interface RatedRow {
   draws: number;
   calls: number;
   failed_calls: number;
+  avg_input_tokens?: number;
+  avg_output_tokens?: number;
+  est_cost_usd?: number | null;
 }
 
 export interface RatedBoard {
@@ -94,4 +97,44 @@ export function formatComputed(iso: string | undefined): string | null {
   const d = iso ? new Date(iso) : null;
   if (!d || Number.isNaN(d.getTime())) return null;
   return `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
+/** Approximate direct-API cost per seat-game, e.g. "~$0.0087", "~$0.032", "~$0.18". */
+export function formatEstCost(usd: number | null | undefined): string {
+  if (usd == null || !Number.isFinite(usd) || usd <= 0) return '—';
+  if (usd < 0.01) return `~$${usd.toFixed(4)}`;
+  if (usd < 0.1) return `~$${usd.toFixed(3)}`;
+  return `~$${usd.toFixed(2)}`;
+}
+
+/** Sub-dollar cost in cents for quick scanning, e.g. "0.87¢" or "3.2¢". */
+export function formatEstCents(usd: number | null | undefined): string | null {
+  if (usd == null || !Number.isFinite(usd) || usd <= 0 || usd >= 0.1) return null;
+  const cents = usd * 100;
+  return cents < 1 ? `${cents.toFixed(2)}¢` : `${cents.toFixed(1)}¢`;
+}
+
+/** Compact token count, e.g. "23.8k" or "850". */
+export function formatTokenCompact(tokens: number | null | undefined): string {
+  if (tokens == null || !Number.isFinite(tokens) || tokens <= 0) return '—';
+  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}k`;
+  return String(Math.round(tokens));
+}
+
+/** Returns entity_ids on the Elo-vs-cost Pareto frontier (cheaper and higher Elo). */
+export function paretoFrontier(rows: Array<Pick<RatedRow, 'entity_id' | 'elo' | 'est_cost_usd'>>): Set<string> {
+  const priced = rows
+    .filter((r): r is Pick<RatedRow, 'entity_id' | 'elo'> & { est_cost_usd: number } =>
+      r.est_cost_usd != null && Number.isFinite(r.est_cost_usd) && r.est_cost_usd > 0
+    )
+    .sort((a, b) => a.est_cost_usd - b.est_cost_usd || b.elo - a.elo);
+  const frontier = new Set<string>();
+  let bestElo = -Infinity;
+  for (const r of priced) {
+    if (r.elo > bestElo) {
+      frontier.add(r.entity_id);
+      bestElo = r.elo;
+    }
+  }
+  return frontier;
 }
