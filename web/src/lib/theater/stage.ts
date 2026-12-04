@@ -32,6 +32,49 @@ export function seatRing(n: number, aspect = 1.6, rx = 43, ry = 37, square = 2):
 const SENTENCE_END = /[.!?…]["'”’)\]]*$/;
 const CLAUSE_END = /[;:—]$/; // " — " arrives as its own word and stays with the left half
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Replaces internal seat codes (P04, P4, p04, Player 4, Seat P04, "Helena (P02)", "P02 (Helena)")
+ * with the seat's character display name for replay readability. Display-only; raw hash-chained
+ * bundles remain untouched for verification.
+ */
+export function humanizeSeatMentions(text: string, castBy: Record<string, CastMember>): string {
+  if (!text) return text;
+  const seats = Object.values(castBy);
+  if (seats.length === 0) return text;
+
+  const lookup = (numStr: string): string | null => {
+    const n = Number.parseInt(numStr, 10);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    const padded = `P${String(n).padStart(2, '0')}`;
+    const raw = `P${n}`;
+    return castBy[padded]?.display_name ?? castBy[raw]?.display_name ?? null;
+  };
+
+  let out = text;
+
+  for (const cm of seats) {
+    const m = /^P0?(\d+)$/i.exec(cm.seat_id);
+    if (!m || !cm.display_name) continue;
+    const num = Number.parseInt(m[1], 10);
+    const codePat = `(?:(?:player|seat)\\s+#?)?P0?${num}`;
+    const namePat = escapeRegExp(cm.display_name);
+    out = out.replace(new RegExp(`\\b(${namePat})\\s*[\\(\\[]\\s*${codePat}\\s*[\\)\\]]`, 'gi'), '$1');
+    out = out.replace(new RegExp(`\\b${codePat}\\s*[\\(\\[]\\s*(${namePat})\\s*[\\)\\]]`, 'gi'), '$1');
+  }
+
+  out = out.replace(/\b(?:player|seat)\s+#?P?0?([1-9]\d?)\b/gi, (full, num) => lookup(num) ?? full);
+  out = out.replace(
+    /\b(?:P0?([1-9]\d?)|p0([1-9]))\b/g,
+    (full, upperNum, lowerNum) => lookup(upperNum ?? lowerNum) ?? full
+  );
+
+  return out;
+}
+
 // Break a spoken line into text-message sized pieces, the way a person sends several short texts
 // instead of one wall. Splits at sentence ends, then (only for pieces over `max`) at dashes,
 // semicolons and colons, then at word boundaries; neighbours are merged back up to `max`.
@@ -125,7 +168,7 @@ export function deriveSnapshotAtBeat(timeline: TheaterTimeline, beatIndex: numbe
           seat: b.target_seat,
           name: cm?.display_name ?? b.target_seat,
           role: formatRole(b.meta?.revealed_role ?? cm?.role ?? 'Unknown'),
-          text: b.meta.last_will
+          text: humanizeSeatMentions(b.meta.last_will, castBy)
         };
       }
     } else if ((b.kind === 'whisper_announce' || b.kind === 'whisper_secret') && b.actor_seat && b.target_seat) {
@@ -134,7 +177,7 @@ export function deriveSnapshotAtBeat(timeline: TheaterTimeline, beatIndex: numbe
         activeWhisper = {
           from: b.actor_seat,
           to: b.target_seat,
-          text: b.kind === 'whisper_secret' ? b.text : prevText
+          text: b.kind === 'whisper_secret' ? humanizeSeatMentions(b.text, castBy) : prevText
         };
       }
     } else if (b.kind === 'challenge' && b.actor_seat && b.target_seat) {
@@ -145,7 +188,7 @@ export function deriveSnapshotAtBeat(timeline: TheaterTimeline, beatIndex: numbe
           jailor: b.meta?.speaker_role === 'JAILOR' ? b.actor_seat : 'Jailor',
           prisoner: b.target_seat,
           speaker: b.actor_seat,
-          text: b.text
+          text: humanizeSeatMentions(b.text, castBy)
         };
       }
     }
@@ -305,6 +348,6 @@ export function formatBeatCaption(
   return {
     channel,
     headline,
-    body: beat.text || formatPhase(beat.phase)
+    body: humanizeSeatMentions(beat.text, castBy) || formatPhase(beat.phase)
   };
 }

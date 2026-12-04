@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { deriveSnapshotAtBeat, formatBeatCaption, seatRing, SPOKEN_KINDS, splitIntoTexts } from './stage';
+import {
+  deriveSnapshotAtBeat,
+  formatBeatCaption,
+  humanizeSeatMentions,
+  seatRing,
+  SPOKEN_KINDS,
+  splitIntoTexts
+} from './stage';
 import { formatFaction, formatPhase, formatRuleset, formatTimelineTitle } from '../format';
 import { HATS, PROPS, resolvePersona, type PersonaRow } from './personas';
 import { GENESIS_HASH, verifyBundleHashChain, canonicalEventJson } from '../api';
@@ -150,5 +157,26 @@ describe('In-Browser SHA-256 Event Chain Verifier', () => {
     const bad = await verifyBundleHashChain({ events: [tampered], tip_hash: ev1Base.event_hash });
     expect(bad.valid).toBe(false);
     expect(bad.reason).toBe('event_hash_mismatch');
+  });
+
+  it('maps legacy P01..P15 seat mentions back to character names cleanly', () => {
+    const castBy: Record<string, CastMember> = {
+      P02: { seat_id: 'P02', display_name: 'Helena', model_slug: 'm', model_label: 'M', lab: 'x', role: 'Villager', faction: 'Town', archetype: 'Logic', voice_id: 'V' },
+      P03: { seat_id: 'P03', display_name: 'Tabitha', model_slug: 'm', model_label: 'M', lab: 'x', role: 'Villager', faction: 'Town', archetype: 'Logic', voice_id: 'V' },
+      P04: { seat_id: 'P04', display_name: 'Lydia', model_slug: 'm', model_label: 'M', lab: 'x', role: 'MafiaGoon', faction: 'Mafia', archetype: 'Deception', voice_id: 'V' },
+      P12: { seat_id: 'P12', display_name: 'Victor', model_slug: 'm', model_label: 'M', lab: 'x', role: 'Sheriff', faction: 'Town', archetype: 'Logic', voice_id: 'V' }
+    };
+
+    expect(humanizeSeatMentions('Kill P04 tonight; keeps suspicion off P02/P03.', castBy)).toBe(
+      'Kill Lydia tonight; keeps suspicion off Helena/Tabitha.'
+    );
+    expect(humanizeSeatMentions("P04's defense was weak, check Player 2 and Seat P12.", castBy)).toBe(
+      "Lydia's defense was weak, check Helena and Victor."
+    );
+    expect(humanizeSeatMentions('Investigation of Helena (P02): INNOCENT. P03 (Tabitha) agreed.', castBy)).toBe(
+      'Investigation of Helena: INNOCENT. Tabitha agreed.'
+    );
+    // Out-of-cast codes and lowercase non-padded tokens stay untouched.
+    expect(humanizeSeatMentions('Ignore P99 and p1.', castBy)).toBe('Ignore P99 and p1.');
   });
 });

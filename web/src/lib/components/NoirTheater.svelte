@@ -6,6 +6,7 @@
   import {
     deriveSnapshotAtBeat,
     formatBeatCaption,
+    humanizeSeatMentions,
     seatRing,
     SECRET_KINDS as SECRET,
     SPOKEN_KINDS as SPOKEN,
@@ -57,7 +58,9 @@
   // Every spoken line as a run of short texts; narrow stages get shorter ones.
   const texts = $derived(
     new Map(
-      timeline.beats.filter((b) => SPOKEN.has(b.kind)).map((b) => [b.id, splitIntoTexts(b.text, w < 900 ? 90 : 140)])
+      timeline.beats
+        .filter((b) => SPOKEN.has(b.kind))
+        .map((b) => [b.id, splitIntoTexts(humanizeSeatMentions(b.text, castBy), w < 900 ? 90 : 140)])
     )
   );
 
@@ -232,9 +235,9 @@
     for (let i = 0; i <= beatIndex && i < timeline.beats.length; i++) {
       const b = timeline.beats[i];
       if (b.kind === 'last_will' && b.actor_seat && (godMode || b.visibility === 'Public')) {
-        map.set(b.actor_seat, b.text);
+        map.set(b.actor_seat, humanizeSeatMentions(b.text, castBy));
       } else if (b.kind === 'death' && b.target_seat && b.meta?.last_will) {
-        map.set(b.target_seat, b.meta.last_will);
+        map.set(b.target_seat, humanizeSeatMentions(b.meta.last_will, castBy));
       }
     }
     return [...map.entries()];
@@ -618,7 +621,7 @@
                   <div class="mb-1 text-[11px] font-medium text-[#e6b24c]">
                     Day {b.day} · {actor ? `${actor.display_name} (${formatRole(actor.role)})` : 'Private'}
                   </div>
-                  <p class="italic leading-relaxed text-[#e6dfd2]">{b.text}</p>
+                  <p class="italic leading-relaxed text-[#e6dfd2]">{humanizeSeatMentions(b.text, castBy)}</p>
                 </div>
               {:else}
                 <p class="py-6 text-center text-[#8c8376]">Scroll on to see players’ private reasoning.</p>
