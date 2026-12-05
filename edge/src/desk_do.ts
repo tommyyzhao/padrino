@@ -1,6 +1,6 @@
-// DeskDO — Global Cloudflare Durable Object coordinating:
+// DeskDO — Global Cloudflare Durable Object backed by per-row DO SQLite storage:
 //   1. Priority-ordered Owner Compute Mesh (lease claim, heartbeat renewal, epoch-fenced completion)
-//   2. Lane 1 Open Agent Sandbox Preview queues (persisted, tenant-fenced by agent_id)
+//   2. Lane 1 Open Agent Sandbox Preview queues (persisted per-row, tenant-fenced by agent_id)
 //   3. Lightweight per-IP sliding-window rate limiter for public write endpoints
 
 import { DurableObject } from 'cloudflare:workers';
@@ -52,91 +52,170 @@ export interface DeskEnv {
   PADRINO_MESH_SECRET?: string;
 }
 
+interface NodeRow extends Record<string, SqlStorageValue> {
+  node_id: string;
+  priority: number;
+  capabilities_json: string;
+  host_platform: string;
+  last_seen_ms: number;
+  jobs_completed: number;
+}
+
+interface JobRow extends Record<string, SqlStorageValue> {
+  lease_id: string;
+  kind: string;
+  payload_json: string;
+  status: string;
+  created_ms: number;
+  claimed_by: string | null;
+  claimed_ms: number | null;
+  expires_ms: number | null;
+  epoch: number;
+}
+
+interface LeaseRow extends Record<string, SqlStorageValue> {
+  lease_id: string;
+  agent_id: string;
+  payload_json: string;
+  last_beat_ms: number;
+}
+
 const NODE_TTL_MS = 25_000;
 const LEASE_TTL_MS = 300_000;
 const MAX_FINISHED_JOBS = 100;
 const AGENT_LEASE_IDLE_MS = 30 * 60_000;
 
 export class DeskDO extends DurableObject<DeskEnv> {
-  private nodes = new Map<string, MeshNodeState>();
-  private jobs = new Map<string, QueuedJob>();
-  private agentLeases = new Map<string, DeskAgentQueueEntry>();
   private rateBuckets = new Map<string, number[]>();
-  private loaded = false;
+  private initialized = false;
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
-    const savedNodes = await this.ctx.storage.get<Record<string, MeshNodeState>>('nodes');
-    if (savedNodes) {
-      for (const [k, v] of Object.entries(savedNodes)) this.nodes.set(k, v);
+  private async ensureInitialized(): Promise<void> {
+    if (this.initialized) return;
+    const sql = this.ctx.storage.sql;
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS mesh_nodes (
+        node_id TEXT PRIMARY KEY,
+        priority INTEGER NOT NULL,
+        capabilities_json TEXT NOT NULL,
+        host_platform TEXT NOT NULL,
+        last_seen_ms INTEGER NOT NULL,
+        jobs_completed INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS mesh_jobs (
+        lease_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_ms INTEGER NOT NULL,
+        claimed_by TEXT,
+        claimed_ms INTEGER,
+        expires_ms INTEGER,
+        epoch INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_mesh_jobs_status ON mesh_jobs(status, created_ms);
+      CREATE TABLE IF NOT EXISTS agent_leases (
+        lease_id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        last_beat_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_leases_beat ON agent_leases(last_beat_ms);
+    `);
+
+    // One-time migration from legacy whole-map KV keys into per-row SQLite tables.
+    const legacyNodes = await this.ctx.storage.get<Record<string, MeshNodeState>>('nodes');
+    if (legacyNodes) {
+      for (const n of Object.values(legacyNodes)) {
+        sql.exec(
+          `INSERT OR IGNORE INTO mesh_nodes (node_id, priority, capabilities_json, host_platform, last_seen_ms, jobs_completed)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          n.node_id,
+          n.priority ?? 10,
+          JSON.stringify(n.capabilities ?? []),
+          n.host_platform ?? 'unknown',
+          n.last_seen_ms ?? 0,
+          n.jobs_completed ?? 0
+        );
+      }
+      await this.ctx.storage.delete('nodes');
     }
-    const savedJobs = await this.ctx.storage.get<Record<string, QueuedJob>>('jobs');
-    if (savedJobs) {
-      for (const [k, v] of Object.entries(savedJobs)) this.jobs.set(k, { ...v, epoch: v.epoch ?? 0 });
+    const legacyJobs = await this.ctx.storage.get<Record<string, QueuedJob>>('jobs');
+    if (legacyJobs) {
+      for (const j of Object.values(legacyJobs)) {
+        sql.exec(
+          `INSERT OR IGNORE INTO mesh_jobs (lease_id, kind, payload_json, status, created_ms, claimed_by, claimed_ms, expires_ms, epoch)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          j.lease_id,
+          j.kind,
+          j.payload_json,
+          j.status,
+          j.created_ms,
+          j.claimed_by ?? null,
+          j.claimed_ms ?? null,
+          j.expires_ms ?? null,
+          j.epoch ?? 0
+        );
+      }
+      await this.ctx.storage.delete('jobs');
     }
-    const savedLeases = await this.ctx.storage.get<Record<string, DeskAgentQueueEntry>>('agentLeases');
-    if (savedLeases) {
-      for (const [k, v] of Object.entries(savedLeases)) this.agentLeases.set(k, v);
+    const legacyLeases = await this.ctx.storage.get<Record<string, DeskAgentQueueEntry>>('agentLeases');
+    if (legacyLeases) {
+      for (const l of Object.values(legacyLeases)) {
+        sql.exec(
+          `INSERT OR IGNORE INTO agent_leases (lease_id, agent_id, payload_json, last_beat_ms)
+           VALUES (?, ?, ?, ?)`,
+          l.lease_id,
+          l.agent_id,
+          JSON.stringify(l),
+          l.last_beat_ms ?? Date.now()
+        );
+      }
+      await this.ctx.storage.delete('agentLeases');
     }
-    this.loaded = true;
+    await this.ctx.storage.delete('fallbackInvocations');
+    this.initialized = true;
   }
 
-  private pruneState(now: number): void {
-    const finished: QueuedJob[] = [];
-    for (const job of this.jobs.values()) {
-      if (job.status === 'completed' || job.status === 'failed') {
-        finished.push(job);
-      }
-    }
-    if (finished.length > MAX_FINISHED_JOBS) {
-      finished.sort((a, b) => a.created_ms - b.created_ms);
-      for (const old of finished.slice(0, finished.length - MAX_FINISHED_JOBS)) {
-        this.jobs.delete(old.lease_id);
-      }
-    }
-    for (const [id, entry] of this.agentLeases.entries()) {
-      if (now - entry.last_beat_ms > AGENT_LEASE_IDLE_MS) {
-        this.agentLeases.delete(id);
-      }
-    }
+  private reclaimAndPrune(now: number): void {
+    const sql = this.ctx.storage.sql;
+    sql.exec(
+      `UPDATE mesh_jobs
+       SET status = 'queued', claimed_by = NULL, claimed_ms = NULL, expires_ms = NULL
+       WHERE status = 'leased' AND expires_ms IS NOT NULL AND expires_ms < ?`,
+      now
+    );
+    sql.exec(
+      `DELETE FROM mesh_jobs
+       WHERE status IN ('completed', 'failed')
+         AND lease_id NOT IN (
+           SELECT lease_id FROM mesh_jobs
+           WHERE status IN ('completed', 'failed')
+           ORDER BY created_ms DESC
+           LIMIT ?
+         )`,
+      MAX_FINISHED_JOBS
+    );
+    sql.exec(`DELETE FROM agent_leases WHERE last_beat_ms < ?`, now - AGENT_LEASE_IDLE_MS);
   }
 
-  private async persistMesh(): Promise<void> {
-    await this.ctx.storage.put('nodes', Object.fromEntries(this.nodes));
-    await this.ctx.storage.put('jobs', Object.fromEntries(this.jobs));
-  }
-
-  private async persistLeases(): Promise<void> {
-    await this.ctx.storage.put('agentLeases', Object.fromEntries(this.agentLeases));
-  }
-
-  private onlineMeshNodes(now: number): MeshNodeState[] {
-    const out: MeshNodeState[] = [];
-    for (const n of this.nodes.values()) {
-      if (now - n.last_seen_ms <= NODE_TTL_MS) {
-        out.push({ ...n, status: 'online' });
-      }
-    }
-    return out.sort((a, b) => a.priority - b.priority);
-  }
-
-  private reclaimExpiredLeases(now: number): void {
-    for (const job of this.jobs.values()) {
-      if (job.status === 'leased' && job.expires_ms && now > job.expires_ms) {
-        job.status = 'queued';
-        job.claimed_by = null;
-        job.claimed_ms = null;
-        job.expires_ms = null;
-      }
-    }
+  private onlineNodes(now: number): NodeRow[] {
+    return this.ctx.storage.sql
+      .exec<NodeRow>(
+        `SELECT node_id, priority, capabilities_json, host_platform, last_seen_ms, jobs_completed
+         FROM mesh_nodes
+         WHERE last_seen_ms >= ?
+         ORDER BY priority ASC`,
+        now - NODE_TTL_MS
+      )
+      .toArray();
   }
 
   async fetch(request: Request): Promise<Response> {
-    await this.ensureLoaded();
+    await this.ensureInitialized();
+    const sql = this.ctx.storage.sql;
     const url = new URL(request.url);
     const now = Date.now();
-    this.reclaimExpiredLeases(now);
-    this.pruneState(now);
+    this.reclaimAndPrune(now);
 
     // 0. Per-IP sliding-window rate limiter (internal Worker helper)
     if (url.pathname === '/ratelimit' && request.method === 'POST') {
@@ -152,7 +231,6 @@ export class DeskDO extends DurableObject<DeskEnv> {
       }
       hits.push(now);
       this.rateBuckets.set(key, hits);
-      // Bound map growth
       if (this.rateBuckets.size > 2000) {
         for (const [k, v] of this.rateBuckets.entries()) {
           if (v.length === 0 || v[v.length - 1] <= cutoff) this.rateBuckets.delete(k);
@@ -163,28 +241,41 @@ export class DeskDO extends DurableObject<DeskEnv> {
 
     // 1. Live Mesh & Arena Status (public telemetry — never exposes lease_ids or hostnames)
     if (url.pathname === '/status') {
-      const meshList: Array<Omit<MeshNodeState, 'host_platform'>> = [];
-      for (const n of this.nodes.values()) {
-        const age = now - n.last_seen_ms;
-        meshList.push({
-          node_id: n.node_id,
-          priority: n.priority,
-          capabilities: n.capabilities,
-          last_seen_ms: n.last_seen_ms,
-          jobs_completed: n.jobs_completed,
+      const allNodes = sql
+        .exec<NodeRow>(
+          `SELECT node_id, priority, capabilities_json, host_platform, last_seen_ms, jobs_completed
+           FROM mesh_nodes ORDER BY priority ASC`
+        )
+        .toArray();
+      const meshList: Array<Omit<MeshNodeState, 'host_platform'>> = allNodes.map((n) => {
+        const age = now - Number(n.last_seen_ms);
+        return {
+          node_id: String(n.node_id),
+          priority: Number(n.priority),
+          capabilities: JSON.parse(String(n.capabilities_json ?? '[]')) as string[],
+          last_seen_ms: Number(n.last_seen_ms),
+          jobs_completed: Number(n.jobs_completed),
           status: age <= NODE_TTL_MS ? 'online' : age <= NODE_TTL_MS * 4 ? 'standby' : 'offline'
-        });
-      }
-      meshList.sort((a, b) => a.priority - b.priority);
-      const online = this.onlineMeshNodes(now);
-      const queuedJobs = [...this.jobs.values()].filter((j) => j.status === 'queued' || j.status === 'leased');
-      const activeAgents = [...this.agentLeases.values()].filter((a) => now - a.last_beat_ms < 120_000);
+        };
+      });
+      const online = meshList.filter((n) => n.status === 'online');
+      const queuedCount =
+        Number(
+          sql
+            .exec<{ cnt: number }>(`SELECT COUNT(*) AS cnt FROM mesh_jobs WHERE status IN ('queued', 'leased')`)
+            .toArray()[0]?.cnt ?? 0
+        );
+      const activeLeases = sql
+        .exec<LeaseRow>(`SELECT lease_id, agent_id, payload_json, last_beat_ms FROM agent_leases WHERE last_beat_ms >= ?`, now - 120_000)
+        .toArray()
+        .map((row) => JSON.parse(String(row.payload_json)) as DeskAgentQueueEntry);
+
       return Response.json({
         mesh_nodes: meshList,
         online_mesh_count: online.length,
         active_executor: online.length > 0 ? online[0].node_id : 'mesh-idle',
-        queued_jobs: queuedJobs.length,
-        active_agent_leases: activeAgents.map((a) => ({
+        queued_jobs: queuedCount,
+        active_agent_leases: activeLeases.map((a) => ({
           agent_id: a.agent_id,
           handle: a.handle,
           agent_name: a.agent_name,
@@ -201,7 +292,7 @@ export class DeskDO extends DurableObject<DeskEnv> {
       });
     }
 
-    // 2. Mesh Node Heartbeat + Priority Lease Claim
+    // 2. Mesh Node Heartbeat + Priority Lease Claim (per-row upsert + single-row lease update)
     if (url.pathname === '/mesh/claim' && request.method === 'POST') {
       const body = (await request.json()) as {
         node_id: string;
@@ -209,84 +300,99 @@ export class DeskDO extends DurableObject<DeskEnv> {
         capabilities?: string[];
         host_platform?: string;
       };
-      const prev = this.nodes.get(body.node_id);
-      this.nodes.set(body.node_id, {
-        node_id: body.node_id,
-        priority: body.priority ?? 10,
-        capabilities: body.capabilities ?? ['classic7_v1', 'classic7_v2', 'salem15_v1'],
-        host_platform: body.host_platform ?? 'unknown',
-        last_seen_ms: now,
-        jobs_completed: prev?.jobs_completed ?? 0,
-        status: 'online'
-      });
+      const priority = body.priority ?? 10;
+      const capsJson = JSON.stringify(body.capabilities ?? ['classic7_v1', 'classic7_v2', 'salem15_v1']);
+      const platform = body.host_platform ?? 'unknown';
+      sql.exec(
+        `INSERT INTO mesh_nodes (node_id, priority, capabilities_json, host_platform, last_seen_ms, jobs_completed)
+         VALUES (?, ?, ?, ?, ?, 0)
+         ON CONFLICT(node_id) DO UPDATE SET
+           priority = excluded.priority,
+           capabilities_json = excluded.capabilities_json,
+           host_platform = excluded.host_platform,
+           last_seen_ms = excluded.last_seen_ms`,
+        body.node_id,
+        priority,
+        capsJson,
+        platform,
+        now
+      );
 
-      const online = this.onlineMeshNodes(now);
-      const topPriority = online[0]?.priority ?? 10;
-      const myPriority = body.priority ?? 10;
-
-      let claimed: QueuedJob | null = null;
-      if (myPriority <= topPriority) {
-        for (const job of this.jobs.values()) {
-          if (job.status === 'queued') {
-            job.status = 'leased';
-            job.claimed_by = body.node_id;
-            job.claimed_ms = now;
-            job.expires_ms = now + LEASE_TTL_MS;
-            job.epoch = (job.epoch ?? 0) + 1;
-            claimed = job;
-            break;
-          }
-        }
-      }
-      await this.persistMesh();
-      if (!claimed) {
+      const online = this.onlineNodes(now);
+      const topPriority = online.length > 0 ? Number(online[0].priority) : 10;
+      if (priority > topPriority) {
         return new Response(null, { status: 204 });
       }
+      const nextJob = sql
+        .exec<JobRow>(
+          `SELECT lease_id, kind, payload_json, status, created_ms, claimed_by, claimed_ms, expires_ms, epoch
+           FROM mesh_jobs
+           WHERE status = 'queued'
+           ORDER BY created_ms ASC
+           LIMIT 1`
+        )
+        .toArray()[0];
+      if (!nextJob) {
+        return new Response(null, { status: 204 });
+      }
+      const nextEpoch = Number(nextJob.epoch ?? 0) + 1;
+      sql.exec(
+        `UPDATE mesh_jobs
+         SET status = 'leased', claimed_by = ?, claimed_ms = ?, expires_ms = ?, epoch = ?
+         WHERE lease_id = ?`,
+        body.node_id,
+        now,
+        now + LEASE_TTL_MS,
+        nextEpoch,
+        String(nextJob.lease_id)
+      );
       return Response.json({
-        lease_id: claimed.lease_id,
-        epoch: claimed.epoch,
-        kind: claimed.kind,
-        payload_json: claimed.payload_json
+        lease_id: String(nextJob.lease_id),
+        epoch: nextEpoch,
+        kind: String(nextJob.kind),
+        payload_json: String(nextJob.payload_json)
       });
     }
 
     // 2b. Mesh Lease Renewal (prevents duplicate execution during long matches)
     if (url.pathname === '/mesh/heartbeat' && request.method === 'POST') {
       const body = (await request.json()) as { lease_id: string; node_id: string; epoch?: number };
-      const job = this.jobs.get(body.lease_id);
+      const job = sql
+        .exec<JobRow>(`SELECT * FROM mesh_jobs WHERE lease_id = ? LIMIT 1`, body.lease_id)
+        .toArray()[0];
       if (!job || job.status !== 'leased' || job.claimed_by !== body.node_id) {
         return Response.json({ error: 'lease_not_owned' }, { status: 409 });
       }
-      if (body.epoch !== undefined && body.epoch !== job.epoch) {
-        return Response.json({ error: 'stale_lease_epoch', current_epoch: job.epoch }, { status: 409 });
+      if (body.epoch !== undefined && body.epoch !== Number(job.epoch)) {
+        return Response.json({ error: 'stale_lease_epoch', current_epoch: Number(job.epoch) }, { status: 409 });
       }
-      job.expires_ms = now + LEASE_TTL_MS;
-      const node = this.nodes.get(body.node_id);
-      if (node) node.last_seen_ms = now;
-      await this.persistMesh();
-      return Response.json({ ok: true, lease_id: job.lease_id, epoch: job.epoch, expires_ms: job.expires_ms });
+      const expiresMs = now + LEASE_TTL_MS;
+      sql.exec(`UPDATE mesh_jobs SET expires_ms = ? WHERE lease_id = ?`, expiresMs, body.lease_id);
+      sql.exec(`UPDATE mesh_nodes SET last_seen_ms = ? WHERE node_id = ?`, now, body.node_id);
+      return Response.json({ ok: true, lease_id: body.lease_id, epoch: Number(job.epoch), expires_ms: expiresMs });
     }
 
     // 3. Mesh Node Job Completion (fenced by owner & epoch)
     if (url.pathname === '/mesh/complete' && request.method === 'POST') {
       const body = (await request.json()) as { lease_id: string; node_id: string; epoch?: number; result?: string };
-      const job = this.jobs.get(body.lease_id);
+      const job = sql
+        .exec<JobRow>(`SELECT * FROM mesh_jobs WHERE lease_id = ? LIMIT 1`, body.lease_id)
+        .toArray()[0];
       if (!job) {
         return Response.json({ error: 'job_not_found' }, { status: 404 });
       }
       if (job.status !== 'leased' || job.claimed_by !== body.node_id) {
-        return Response.json({ error: 'lease_not_owned', status: job.status }, { status: 409 });
+        return Response.json({ error: 'lease_not_owned', status: String(job.status) }, { status: 409 });
       }
-      if (body.epoch !== undefined && body.epoch !== job.epoch) {
-        return Response.json({ error: 'stale_lease_epoch', current_epoch: job.epoch }, { status: 409 });
+      if (body.epoch !== undefined && body.epoch !== Number(job.epoch)) {
+        return Response.json({ error: 'stale_lease_epoch', current_epoch: Number(job.epoch) }, { status: 409 });
       }
-      job.status = 'completed';
-      const node = this.nodes.get(body.node_id);
-      if (node) {
-        node.jobs_completed += 1;
-        node.last_seen_ms = now;
-      }
-      await this.persistMesh();
+      sql.exec(`UPDATE mesh_jobs SET status = 'completed' WHERE lease_id = ?`, body.lease_id);
+      sql.exec(
+        `UPDATE mesh_nodes SET jobs_completed = jobs_completed + 1, last_seen_ms = ? WHERE node_id = ?`,
+        now,
+        body.node_id
+      );
       return Response.json({ ok: true, lease_id: body.lease_id });
     }
 
@@ -297,38 +403,37 @@ export class DeskDO extends DurableObject<DeskEnv> {
         payload: Record<string, unknown>;
       };
       const payloadJson = JSON.stringify(body.payload ?? {});
-      for (const existing of this.jobs.values()) {
-        if (
-          (existing.status === 'queued' || existing.status === 'leased') &&
-          existing.kind === body.kind &&
-          existing.payload_json === payloadJson
-        ) {
-          return Response.json({
-            ok: true,
-            deduped: true,
-            lease_id: existing.lease_id,
-            online_mesh_nodes: this.onlineMeshNodes(now).length
-          });
-        }
+      const existing = sql
+        .exec<{ lease_id: string }>(
+          `SELECT lease_id FROM mesh_jobs
+           WHERE status IN ('queued', 'leased') AND kind = ? AND payload_json = ?
+           LIMIT 1`,
+          body.kind,
+          payloadJson
+        )
+        .toArray()[0];
+      const onlineCount = this.onlineNodes(now).length;
+      if (existing) {
+        return Response.json({
+          ok: true,
+          deduped: true,
+          lease_id: String(existing.lease_id),
+          online_mesh_nodes: onlineCount
+        });
       }
       const lease_id = `job-${crypto.randomUUID().slice(0, 12)}`;
-      const job: QueuedJob = {
+      sql.exec(
+        `INSERT INTO mesh_jobs (lease_id, kind, payload_json, status, created_ms, claimed_by, claimed_ms, expires_ms, epoch)
+         VALUES (?, ?, ?, 'queued', ?, NULL, NULL, NULL, 0)`,
         lease_id,
-        kind: body.kind,
-        payload_json: payloadJson,
-        status: 'queued',
-        created_ms: now,
-        claimed_by: null,
-        claimed_ms: null,
-        expires_ms: null,
-        epoch: 0
-      };
-      this.jobs.set(lease_id, job);
-      await this.persistMesh();
-      return Response.json({ ok: true, lease_id, online_mesh_nodes: this.onlineMeshNodes(now).length });
+        body.kind,
+        payloadJson,
+        now
+      );
+      return Response.json({ ok: true, lease_id, online_mesh_nodes: onlineCount });
     }
 
-    // 5. Lane 1 /join.txt Sandbox Preview Queue, Turn Poll, Heartbeat, Act (tenant-fenced)
+    // 5. Lane 1 /join.txt Sandbox Preview Queue, Turn Poll, Heartbeat, Act (per-row SQLite + tenant-fenced)
     if (url.pathname === '/desk/queue' && request.method === 'POST') {
       const body = (await request.json()) as {
         agent_id?: string;
@@ -345,7 +450,8 @@ export class DeskDO extends DurableObject<DeskEnv> {
       const ruleset_id = body.ruleset_id === 'salem15_v1' ? 'salem15_v1' : 'classic7_v1';
       const lease_id = `seat-${crypto.randomUUID().slice(0, 12)}`;
       const match_id = `preview-${ruleset_id === 'salem15_v1' ? 's15' : 'c7'}-${Date.now().toString(36)}`;
-      const seatNum = (this.agentLeases.size % (ruleset_id === 'salem15_v1' ? 15 : 7)) + 1;
+      const leaseCount = Number(sql.exec<{ cnt: number }>(`SELECT COUNT(*) AS cnt FROM agent_leases`).toArray()[0]?.cnt ?? 0);
+      const seatNum = (leaseCount % (ruleset_id === 'salem15_v1' ? 15 : 7)) + 1;
       const seat_id = seatNum < 10 ? `P0${seatNum}` : `P${seatNum}`;
       const entry: DeskAgentQueueEntry = {
         lease_id,
@@ -379,8 +485,13 @@ export class DeskDO extends DurableObject<DeskEnv> {
         },
         last_action: null
       };
-      this.agentLeases.set(lease_id, entry);
-      await this.persistLeases();
+      sql.exec(
+        `INSERT INTO agent_leases (lease_id, agent_id, payload_json, last_beat_ms) VALUES (?, ?, ?, ?)`,
+        lease_id,
+        entry.agent_id,
+        JSON.stringify(entry),
+        now
+      );
       return Response.json({
         lease_id,
         match_id,
@@ -396,14 +507,31 @@ export class DeskDO extends DurableObject<DeskEnv> {
 
     const authAgentId = request.headers.get('x-padrino-agent-id') ?? '';
 
+    const loadLease = (leaseId: string): DeskAgentQueueEntry | null => {
+      const row = sql
+        .exec<LeaseRow>(`SELECT lease_id, agent_id, payload_json, last_beat_ms FROM agent_leases WHERE lease_id = ? LIMIT 1`, leaseId)
+        .toArray()[0];
+      return row ? (JSON.parse(String(row.payload_json)) as DeskAgentQueueEntry) : null;
+    };
+
+    const saveLease = (entry: DeskAgentQueueEntry): void => {
+      sql.exec(
+        `UPDATE agent_leases SET payload_json = ?, last_beat_ms = ? WHERE lease_id = ?`,
+        JSON.stringify(entry),
+        entry.last_beat_ms,
+        entry.lease_id
+      );
+    };
+
     if (url.pathname === '/desk/turn' && request.method === 'GET') {
       const lease_id = url.searchParams.get('lease_id') ?? '';
-      const entry = this.agentLeases.get(lease_id);
+      const entry = loadLease(lease_id);
       if (!entry) return Response.json({ error: 'lease_not_found' }, { status: 404 });
       if (!authAgentId || entry.agent_id !== authAgentId) {
         return Response.json({ error: 'lease_forbidden' }, { status: 403 });
       }
       entry.last_beat_ms = now;
+      saveLease(entry);
       if (!entry.pending_turn) return new Response(null, { status: 204 });
       return Response.json({
         lease_id,
@@ -414,19 +542,20 @@ export class DeskDO extends DurableObject<DeskEnv> {
 
     if (url.pathname === '/desk/beat' && request.method === 'POST') {
       const lease_id = url.searchParams.get('lease_id') ?? '';
-      const entry = this.agentLeases.get(lease_id);
+      const entry = loadLease(lease_id);
       if (!entry) return Response.json({ error: 'lease_not_found', withdrawn: true }, { status: 410 });
       if (!authAgentId || entry.agent_id !== authAgentId) {
         return Response.json({ error: 'lease_forbidden' }, { status: 403 });
       }
       entry.last_beat_ms = now;
+      saveLease(entry);
       return Response.json({ ok: true, lease_id, status: entry.status });
     }
 
     if (url.pathname === '/desk/act' && request.method === 'POST') {
       const body = (await request.json()) as Record<string, unknown>;
       const lease_id = String(body.lease_id ?? '');
-      const entry = this.agentLeases.get(lease_id);
+      const entry = loadLease(lease_id);
       if (!entry) return Response.json({ error: 'lease_not_found' }, { status: 404 });
       if (!authAgentId || entry.agent_id !== authAgentId) {
         return Response.json({ error: 'lease_forbidden' }, { status: 403 });
@@ -452,7 +581,7 @@ export class DeskDO extends DurableObject<DeskEnv> {
         entry.status = 'terminal';
         entry.pending_turn = null;
       }
-      await this.persistLeases();
+      saveLease(entry);
       return Response.json({
         ok: true,
         lease_id,

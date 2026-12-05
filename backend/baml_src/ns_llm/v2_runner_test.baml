@@ -747,7 +747,13 @@ testset "ChatV2Runner" {
         assert.contains(
             wave_line(waves.waves[3]),
             "g-waves day=1 phase=DayDiscussion round=1",
-        )
+        );
+        // Every call records 64-hex SHA-256 hashes of both prompt messages and raw response text.
+        assert.is_true(res.calls.every((r) -> {
+            (r.prompt_sha256 ?? "").length() == 64
+                && (r.response_sha256 ?? "").length() == 64
+                && r.tries.every((t) -> { (t.response_sha256 ?? "").length() == 64 })
+        }))
     }
 
     test "compact dossier exposes character names only: zero P01..P07 codes and zero Salem-15 bloat" {

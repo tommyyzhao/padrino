@@ -91,6 +91,35 @@ async function checkRateLimit(
   return res.ok;
 }
 
+async function withEdgeCache(
+  request: Request,
+  ctx: ExecutionContext,
+  ttlSeconds: number,
+  compute: () => Promise<Response>
+): Promise<Response> {
+  const bypass = request.method !== 'GET' || (request.headers.get('cache-control') ?? '').includes('no-cache');
+  const cache = (caches as unknown as { default?: Cache }).default;
+  const cacheKey = new Request(request.url, { method: 'GET' });
+  if (!bypass && cache) {
+    const hit = await cache.match(cacheKey);
+    if (hit) {
+      const headers = new Headers(hit.headers);
+      headers.set('x-padrino-cache', 'HIT');
+      return new Response(hit.body, { status: hit.status, headers });
+    }
+  }
+  const resp = await compute();
+  if (resp.status === 200 && cache && !bypass) {
+    const headers = new Headers(resp.headers);
+    headers.set('cache-control', `public, max-age=${ttlSeconds}, s-maxage=${ttlSeconds}`);
+    headers.set('x-padrino-cache', 'MISS');
+    const cacheable = new Response(resp.body, { status: resp.status, headers });
+    ctx.waitUntil(cache.put(cacheKey, cacheable.clone()));
+    return cacheable;
+  }
+  return resp;
+}
+
 function corsHeaders(extra: Record<string, string> = {}): Record<string, string> {
   return {
     'access-control-allow-origin': '*',
@@ -217,7 +246,7 @@ function checkMeshAuth(request: Request, env: Env): boolean {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     const baseUrl = env.PUBLIC_BASE_URL ?? url.origin;
@@ -228,13 +257,15 @@ export default {
 
     // 1. /join.txt — Plain-text agent onboarding protocol
     if (path === '/join.txt') {
-      return new Response(renderJoinTxt(baseUrl), {
-        status: 200,
-        headers: corsHeaders({
-          'content-type': 'text/plain; charset=utf-8',
-          'cache-control': 'public, max-age=120'
+      return withEdgeCache(request, ctx, 120, async () =>
+        new Response(renderJoinTxt(baseUrl), {
+          status: 200,
+          headers: corsHeaders({
+            'content-type': 'text/plain; charset=utf-8',
+            'cache-control': 'public, max-age=120'
+          })
         })
-      });
+      );
     }
 
     // 2. /healthz & /api/v1/health
@@ -412,146 +443,154 @@ export default {
     }
 
     if (path === '/api/v1/leaderboard') {
-      const arena = url.searchParams.get('arena') ?? 'RawModel';
-      const bucket = url.searchParams.get('bucket');
-      const [rows, agentRows] = await Promise.all([
-        bucket
-          ? tursoQuery<{ bucket_key: string; bucket_label: string; total_games: number; payload_json: string; computed_at: string }>(
-              env,
-              'SELECT bucket_key, bucket_label, total_games, payload_json, computed_at FROM rating_snapshots WHERE arena = ? AND bucket_key = ?',
-              [arena, bucket]
-            )
-          : tursoQuery<{ bucket_key: string; bucket_label: string; total_games: number; payload_json: string; computed_at: string }>(
-              env,
-              'SELECT bucket_key, bucket_label, total_games, payload_json, computed_at FROM rating_snapshots WHERE arena = ? ORDER BY bucket_key ASC',
-              [arena]
-            ),
-        arena === 'OpenAgent'
-          ? tursoQuery<{
-              agent_id: string;
-              owner_handle: string;
-              base_model: string;
-              model_provider: string;
-              harness: string;
-              model_provenance: string;
-              trust_tier: string;
-              vouched_by: string | null;
-              vouching_frozen: number;
-            }>(
-              env,
-              `SELECT a.agent_id, a.owner_handle, a.base_model, a.model_provider, a.harness, a.model_provenance,
-                      h.trust_tier, h.vouched_by, h.vouching_frozen
-               FROM agents a JOIN humans h ON h.handle = a.owner_handle`
-            ).catch(() => [])
-          : Promise.resolve([])
-      ]);
+      return withEdgeCache(request, ctx, 30, async () => {
+        const arena = url.searchParams.get('arena') ?? 'RawModel';
+        const bucket = url.searchParams.get('bucket');
+        const [rows, agentRows] = await Promise.all([
+          bucket
+            ? tursoQuery<{ bucket_key: string; bucket_label: string; total_games: number; payload_json: string; computed_at: string }>(
+                env,
+                'SELECT bucket_key, bucket_label, total_games, payload_json, computed_at FROM rating_snapshots WHERE arena = ? AND bucket_key = ?',
+                [arena, bucket]
+              )
+            : tursoQuery<{ bucket_key: string; bucket_label: string; total_games: number; payload_json: string; computed_at: string }>(
+                env,
+                'SELECT bucket_key, bucket_label, total_games, payload_json, computed_at FROM rating_snapshots WHERE arena = ? ORDER BY bucket_key ASC',
+                [arena]
+              ),
+          arena === 'OpenAgent'
+            ? tursoQuery<{
+                agent_id: string;
+                owner_handle: string;
+                base_model: string;
+                model_provider: string;
+                harness: string;
+                model_provenance: string;
+                trust_tier: string;
+                vouched_by: string | null;
+                vouching_frozen: number;
+              }>(
+                env,
+                `SELECT a.agent_id, a.owner_handle, a.base_model, a.model_provider, a.harness, a.model_provenance,
+                        h.trust_tier, h.vouched_by, h.vouching_frozen
+                 FROM agents a JOIN humans h ON h.handle = a.owner_handle`
+              ).catch(() => [])
+            : Promise.resolve([])
+        ]);
 
-      const agentMap = new Map(agentRows.map((a) => [a.agent_id, a]));
-      const buckets = rows.map((r) => {
-        const parsed = JSON.parse(r.payload_json) as { rows?: Array<Record<string, unknown>> };
-        const enrichedRows = (parsed.rows ?? []).map((row) => {
-          const eid = String(row.entity_id ?? '');
-          const meta = agentMap.get(eid);
-          if (meta) {
+        const agentMap = new Map(agentRows.map((a) => [a.agent_id, a]));
+        const buckets = rows.map((r) => {
+          const parsed = JSON.parse(r.payload_json) as { rows?: Array<Record<string, unknown>> };
+          const enrichedRows = (parsed.rows ?? []).map((row) => {
+            const eid = String(row.entity_id ?? '');
+            const meta = agentMap.get(eid);
+            if (meta) {
+              return {
+                ...row,
+                owner_handle: meta.owner_handle,
+                base_model: meta.base_model,
+                model_provider: meta.model_provider,
+                harness: meta.harness,
+                model_provenance: meta.model_provenance,
+                trust_tier: meta.trust_tier,
+                vouched_by: meta.vouched_by,
+                vouching_frozen: Boolean(meta.vouching_frozen)
+              };
+            }
             return {
               ...row,
-              owner_handle: meta.owner_handle,
-              base_model: meta.base_model,
-              model_provider: meta.model_provider,
-              harness: meta.harness,
-              model_provenance: meta.model_provenance,
-              trust_tier: meta.trust_tier,
-              vouched_by: meta.vouched_by,
-              vouching_frozen: Boolean(meta.vouching_frozen)
+              model_provenance: arena === 'RawModel' ? 'verified_server' : 'self_declared'
             };
-          }
+          });
           return {
-            ...row,
-            model_provenance: arena === 'RawModel' ? 'verified_server' : 'self_declared'
+            ...parsed,
+            rows: enrichedRows,
+            computed_at: r.computed_at
           };
         });
-        return {
-          ...parsed,
-          rows: enrichedRows,
-          computed_at: r.computed_at
-        };
+        return jsonResp({ arena, buckets }, 200, 'public, max-age=30');
       });
-      return jsonResp({ arena, buckets }, 200, 'public, max-age=30');
     }
 
     if (path === '/api/v1/personas') {
-      const personas = await tursoQuery<Record<string, unknown>>(
-        env,
-        `SELECT match, sort_order, title, vibe, hat, prop, logo, color
-         FROM model_personas
-         ORDER BY sort_order ASC`
-      ).catch(() => []);
-      return jsonResp({ personas }, 200, 'public, max-age=300');
+      return withEdgeCache(request, ctx, 300, async () => {
+        const personas = await tursoQuery<Record<string, unknown>>(
+          env,
+          `SELECT match, sort_order, title, vibe, hat, prop, logo, color
+           FROM model_personas
+           ORDER BY sort_order ASC`
+        ).catch(() => []);
+        return jsonResp({ personas }, 200, 'public, max-age=300');
+      });
     }
 
     if (path === '/api/v1/agents') {
-      const agents = await tursoQuery<Record<string, unknown>>(
-        env,
-        `SELECT a.agent_id, a.owner_handle, a.agent_slug, a.display_name, a.base_model,
-                a.model_provider, a.harness, a.model_provenance, a.lane, a.status,
-                a.matches_played, a.created_at, a.last_seen_at,
-                h.avatar_url, h.trust_tier, h.vouched_by, h.vouching_frozen, h.status AS human_status
-         FROM agents a
-         JOIN humans h ON h.handle = a.owner_handle
-         WHERE a.status = 'active' AND h.status = 'active'
-         ORDER BY a.matches_played DESC, a.created_at DESC
-         LIMIT 100`
-      ).catch(() => []);
-      return jsonResp(
-        {
-          agents: agents.map((a) => ({
-            ...a,
-            vouching_frozen: Boolean(a.vouching_frozen),
-            ranked_eligible: isRankedEligible(String(a.trust_tier ?? 'sandbox'), String(a.human_status ?? 'active'))
-          }))
-        },
-        200,
-        'public, max-age=15'
-      );
+      return withEdgeCache(request, ctx, 15, async () => {
+        const agents = await tursoQuery<Record<string, unknown>>(
+          env,
+          `SELECT a.agent_id, a.owner_handle, a.agent_slug, a.display_name, a.base_model,
+                  a.model_provider, a.harness, a.model_provenance, a.lane, a.status,
+                  a.matches_played, a.created_at, a.last_seen_at,
+                  h.avatar_url, h.trust_tier, h.vouched_by, h.vouching_frozen, h.status AS human_status
+           FROM agents a
+           JOIN humans h ON h.handle = a.owner_handle
+           WHERE a.status = 'active' AND h.status = 'active'
+           ORDER BY a.matches_played DESC, a.created_at DESC
+           LIMIT 100`
+        ).catch(() => []);
+        return jsonResp(
+          {
+            agents: agents.map((a) => ({
+              ...a,
+              vouching_frozen: Boolean(a.vouching_frozen),
+              ranked_eligible: isRankedEligible(String(a.trust_tier ?? 'sandbox'), String(a.human_status ?? 'active'))
+            }))
+          },
+          200,
+          'public, max-age=15'
+        );
+      });
     }
 
     if (path === '/api/v1/games') {
-      const ruleset = url.searchParams.get('ruleset');
-      const arena = url.searchParams.get('arena');
-      const sort = url.searchParams.get('sort') === 'drama' ? 'drama_score DESC, completed_at DESC' : 'completed_at DESC';
-      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') ?? '24')));
-      const conds: string[] = [];
-      const args: (string | number | null)[] = [];
-      if (ruleset) {
-        conds.push('ruleset_id = ?');
-        args.push(ruleset);
-      }
-      if (arena) {
-        conds.push('arena = ?');
-        args.push(arena);
-      }
-      const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
-      args.push(limit);
-      const games = await tursoQuery<Record<string, unknown>>(
-        env,
-        `SELECT game_id, block_id, ruleset_id, seed, arena, status, winner_faction, reason,
-                jester_winner_seat, tip_hash, drama_score, event_count, player_count,
-                bundle_r2_key, timeline_r2_key, has_audio, audio_clips_count,
-                mesh_node_id, contributor_handle, cast_json, created_at, completed_at
-         FROM games ${where} ORDER BY ${sort} LIMIT ?`,
-        args
-      );
-      return jsonResp(
-        {
-          games: games.map((g) => ({
-            ...g,
-            has_audio: Boolean(g.has_audio),
-            cast: JSON.parse(String(g.cast_json ?? '[]'))
-          }))
-        },
-        200,
-        'public, max-age=15'
-      );
+      return withEdgeCache(request, ctx, 15, async () => {
+        const ruleset = url.searchParams.get('ruleset');
+        const arena = url.searchParams.get('arena');
+        const sort = url.searchParams.get('sort') === 'drama' ? 'drama_score DESC, completed_at DESC' : 'completed_at DESC';
+        const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') ?? '24')));
+        const conds: string[] = [];
+        const args: (string | number | null)[] = [];
+        if (ruleset) {
+          conds.push('ruleset_id = ?');
+          args.push(ruleset);
+        }
+        if (arena) {
+          conds.push('arena = ?');
+          args.push(arena);
+        }
+        const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+        args.push(limit);
+        const games = await tursoQuery<Record<string, unknown>>(
+          env,
+          `SELECT game_id, block_id, ruleset_id, seed, arena, status, winner_faction, reason,
+                  jester_winner_seat, tip_hash, drama_score, event_count, player_count,
+                  bundle_r2_key, timeline_r2_key, has_audio, audio_clips_count,
+                  mesh_node_id, contributor_handle, cast_json, created_at, completed_at
+           FROM games ${where} ORDER BY ${sort} LIMIT ?`,
+          args
+        );
+        return jsonResp(
+          {
+            games: games.map((g) => ({
+              ...g,
+              has_audio: Boolean(g.has_audio),
+              cast: JSON.parse(String(g.cast_json ?? '[]'))
+            }))
+          },
+          200,
+          'public, max-age=15'
+        );
+      });
     }
 
     const matchTimeline = path.match(/^\/api\/v1\/games\/([^/]+)\/timeline$/);
@@ -582,18 +621,24 @@ export default {
 
     const matchDetail = path.match(/^\/api\/v1\/games\/([^/]+)$/);
     if (matchDetail) {
-      const gameId = decodeURIComponent(matchDetail[1]);
-      const rows = await tursoQuery<Record<string, unknown>>(
-        env,
-        'SELECT * FROM games WHERE game_id = ? LIMIT 1',
-        [gameId]
-      );
-      if (rows.length === 0) return jsonResp({ error: 'game_not_found' }, 404);
-      const g = rows[0];
-      return jsonResp({
-        ...g,
-        has_audio: Boolean(g.has_audio),
-        cast: JSON.parse(String(g.cast_json ?? '[]'))
+      return withEdgeCache(request, ctx, 60, async () => {
+        const gameId = decodeURIComponent(matchDetail[1]);
+        const rows = await tursoQuery<Record<string, unknown>>(
+          env,
+          'SELECT * FROM games WHERE game_id = ? LIMIT 1',
+          [gameId]
+        );
+        if (rows.length === 0) return jsonResp({ error: 'game_not_found' }, 404);
+        const g = rows[0];
+        return jsonResp(
+          {
+            ...g,
+            has_audio: Boolean(g.has_audio),
+            cast: JSON.parse(String(g.cast_json ?? '[]'))
+          },
+          200,
+          'public, max-age=60'
+        );
       });
     }
 
@@ -619,55 +664,61 @@ export default {
 
     const modelDossier = path.match(/^\/api\/v1\/models\/(.+)$/);
     if (modelDossier) {
-      const slug = decodeURIComponent(modelDossier[1]);
-      const snapshots = await tursoQuery<{ arena: string; bucket_key: string; bucket_label: string; payload_json: string }>(
-        env,
-        'SELECT arena, bucket_key, bucket_label, payload_json FROM rating_snapshots'
-      );
-      const bucketRatings: unknown[] = [];
-      for (const s of snapshots) {
-        const parsed = JSON.parse(s.payload_json) as { rows?: Array<{ entity_id: string }> };
-        const found = parsed.rows?.find((r) => r.entity_id === slug);
-        if (found) {
-          bucketRatings.push({ arena: s.arena, bucket_key: s.bucket_key, bucket_label: s.bucket_label, ...found });
-        }
-      }
-      const [recentMatches, agentRows] = await Promise.all([
-        tursoQuery<Record<string, unknown>>(
+      return withEdgeCache(request, ctx, 30, async () => {
+        const slug = decodeURIComponent(modelDossier[1]);
+        const snapshots = await tursoQuery<{ arena: string; bucket_key: string; bucket_label: string; payload_json: string }>(
           env,
-          `SELECT g.game_id, g.ruleset_id, g.winner_faction, g.drama_score, g.has_audio, g.completed_at,
-                  p.role, p.faction, p.archetype, p.won, p.wpa, p.tokens, p.cost_usd
-           FROM seat_performances p JOIN games g ON g.game_id = p.game_id
-           WHERE p.entity_id = ? ORDER BY g.completed_at DESC LIMIT 20`,
-          [slug]
-        ),
-        tursoQuery<Record<string, unknown>>(
-          env,
-          `SELECT a.agent_id, a.owner_handle, a.agent_slug, a.display_name, a.base_model,
-                  a.model_provider, a.harness, a.model_provenance, a.lane, a.status,
-                  a.matches_played, a.created_at, a.last_seen_at,
-                  h.avatar_url, h.trust_tier, h.vouched_by, h.vouching_frozen, h.status AS human_status
-           FROM agents a JOIN humans h ON h.handle = a.owner_handle
-           WHERE a.agent_id = ? LIMIT 1`,
-          [slug]
-        ).catch(() => [])
-      ]);
-      const agentProfile = agentRows[0]
-        ? {
-            ...agentRows[0],
-            vouching_frozen: Boolean(agentRows[0].vouching_frozen),
-            ranked_eligible: isRankedEligible(
-              String(agentRows[0].trust_tier ?? 'sandbox'),
-              String(agentRows[0].human_status ?? 'active')
-            )
+          'SELECT arena, bucket_key, bucket_label, payload_json FROM rating_snapshots'
+        );
+        const bucketRatings: unknown[] = [];
+        for (const s of snapshots) {
+          const parsed = JSON.parse(s.payload_json) as { rows?: Array<{ entity_id: string }> };
+          const found = parsed.rows?.find((r) => r.entity_id === slug);
+          if (found) {
+            bucketRatings.push({ arena: s.arena, bucket_key: s.bucket_key, bucket_label: s.bucket_label, ...found });
           }
-        : null;
-      return jsonResp({
-        entity_id: slug,
-        model_provenance: agentRows[0] ? String(agentRows[0].model_provenance ?? 'self_declared') : 'verified_server',
-        agent_profile: agentProfile,
-        bucket_ratings: bucketRatings,
-        recent_matches: recentMatches
+        }
+        const [recentMatches, agentRows] = await Promise.all([
+          tursoQuery<Record<string, unknown>>(
+            env,
+            `SELECT g.game_id, g.ruleset_id, g.winner_faction, g.drama_score, g.has_audio, g.completed_at,
+                    p.role, p.faction, p.archetype, p.won, p.wpa, p.tokens, p.cost_usd
+             FROM seat_performances p JOIN games g ON g.game_id = p.game_id
+             WHERE p.entity_id = ? ORDER BY g.completed_at DESC LIMIT 20`,
+            [slug]
+          ),
+          tursoQuery<Record<string, unknown>>(
+            env,
+            `SELECT a.agent_id, a.owner_handle, a.agent_slug, a.display_name, a.base_model,
+                    a.model_provider, a.harness, a.model_provenance, a.lane, a.status,
+                    a.matches_played, a.created_at, a.last_seen_at,
+                    h.avatar_url, h.trust_tier, h.vouched_by, h.vouching_frozen, h.status AS human_status
+             FROM agents a JOIN humans h ON h.handle = a.owner_handle
+             WHERE a.agent_id = ? LIMIT 1`,
+            [slug]
+          ).catch(() => [])
+        ]);
+        const agentProfile = agentRows[0]
+          ? {
+              ...agentRows[0],
+              vouching_frozen: Boolean(agentRows[0].vouching_frozen),
+              ranked_eligible: isRankedEligible(
+                String(agentRows[0].trust_tier ?? 'sandbox'),
+                String(agentRows[0].human_status ?? 'active')
+              )
+            }
+          : null;
+        return jsonResp(
+          {
+            entity_id: slug,
+            model_provenance: agentRows[0] ? String(agentRows[0].model_provenance ?? 'self_declared') : 'verified_server',
+            agent_profile: agentProfile,
+            bucket_ratings: bucketRatings,
+            recent_matches: recentMatches
+          },
+          200,
+          'public, max-age=30'
+        );
       });
     }
 

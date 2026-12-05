@@ -14,6 +14,8 @@ class CallRecord {
     prompt_tokens: int?,
     completion_tokens: int?,
     latency_ms: int,
+    prompt_sha256: string?,
+    response_sha256: string?,
     tries: CallTry[],
 }
 
@@ -125,6 +127,7 @@ class CallTry {
     prompt_tokens: int?,
     completion_tokens: int?,
     latency_ms: int,
+    response_sha256: string?,
 }
 
 function answer_meta(text: string, model_src: json, usage_src: json) -> GatewayAnswer {

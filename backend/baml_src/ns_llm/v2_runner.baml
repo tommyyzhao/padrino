@@ -194,6 +194,15 @@ class TryResult {
     target_seat: string?,
 }
 
+function hash_messages(msgs: ai.PromptMessage[]) -> string throws never {
+    let serialized = msgs
+        .map((m) -> {
+            `${root.core.escape_json_str(m.role)}:${root.core.escape_json_str(m.content)}`
+        })
+        .join(",");
+    root.core.sha256_hex(`[${serialized}]`)
+}
+
 function failed_try(outcome: string, answer: GatewayAnswer?, latency_ms: int) -> TryResult {
     TryResult {
         attempt: CallTry {
@@ -202,6 +211,11 @@ function failed_try(outcome: string, answer: GatewayAnswer?, latency_ms: int) ->
             prompt_tokens: answer?.prompt_tokens,
             completion_tokens: answer?.completion_tokens,
             latency_ms: latency_ms,
+            response_sha256: if (answer != null) {
+                root.core.sha256_hex(answer.text)
+            } else {
+                null
+            },
         },
         out: null,
         action: null,
@@ -277,6 +291,7 @@ function try_once(
             prompt_tokens: answer.prompt_tokens,
             completion_tokens: answer.completion_tokens,
             latency_ms: ms,
+            response_sha256: root.core.sha256_hex(answer.text),
         },
         out: out,
         action: kind,
@@ -401,6 +416,8 @@ class V2Game {
             prompt_tokens: sum_reported(tries.map((t) -> { t.attempt.prompt_tokens })),
             completion_tokens: sum_reported(tries.map((t) -> { t.attempt.completion_tokens })),
             latency_ms: tries.reduce((a, t) -> { a + t.attempt.latency_ms }, 0),
+            prompt_sha256: hash_messages(call.messages),
+            response_sha256: last.attempt.response_sha256,
             tries: tries.map((t) -> { t.attempt }),
         };
         let kind = last.action;
