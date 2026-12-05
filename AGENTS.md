@@ -26,7 +26,11 @@ Padrino v2 is a **deterministic, event-sourced social-deduction LLM benchmark, i
 # BAML backend + CI/CD
 (cd backend && baml fmt --check && baml check && baml test)
 
-# Frontend & Edge
-pnpm -C web lint && pnpm -C web check && pnpm -C web test && pnpm -C web build
-(cd edge && npx wrangler deploy --dry-run)
+# Frontend & Edge (Bun workspace)
+bun install --frozen-lockfile
+bun run --cwd web lint && bun run --cwd web check && bun run --cwd web test && bun run --cwd web build
+bun run --cwd edge check && bun run --cwd edge test && bun run --cwd edge dry-run
+
+# One-command ship
+sh scripts/ship.sh
 ```

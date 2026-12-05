@@ -1,4 +1,4 @@
-// Pure bundle-ingest logic (no I/O) so it is testable under node --test.
+// Pure bundle-ingest logic (no I/O) so it is testable under `bun test`.
 
 export const GENESIS_HASH = '0000000000000000000000000000000000000000000000000000000000000000';
 

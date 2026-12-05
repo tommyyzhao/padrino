@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import {
   axisBounds,
   axisTicks,
@@ -41,8 +41,8 @@ describe('pickRated', () => {
     expect(pickRated([])).toBeNull();
   });
   it('picks the rated entry among old buckets', () => {
-    const rated = { bucket_key: 'rated:classic7_v2', rows: [] };
-    expect(pickRated([{ bucket_key: 'overall' }, rated, { bucket_key: 'tier:classic7_v2' }])).toBe(rated);
+    const rated = { bucket_key: 'rated:classic7_v2', rows: [] } as unknown as ReturnType<typeof pickRated>;
+    expect(pickRated([{ bucket_key: 'overall' }, rated as { bucket_key: string }, { bucket_key: 'tier:classic7_v2' }])).toBe(rated);
   });
 });
 

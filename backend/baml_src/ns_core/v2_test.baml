@@ -412,27 +412,50 @@ testset "ProtocolV2Engine" {
         assert.is_true(kinds.includes("reply"))
     }
 
-    test "classic7_v2 fuzz games valid chains" {
-        let i = 0;
-        let challenges = 0;
-        let replies = 0;
-        let cuts = 0;
-        while (i < V2_FUZZ_GAMES) {
-            let g = run_scripted_fuzz_game(`fuzz-v2-${i}`, CLASSIC7_V2_ID, `v2-seed-${i}`);
-            assert.not_null(g.outcome);
-            assert.equal(g.phase, PhaseKind.Terminal);
-            assert.is_true(verify_event_chain(g.events, g.tip_hash).valid);
-            challenges += events_of(g, "ChallengeIssued").length();
-            replies += events_of(g, "ReplySubmitted").length();
-            cuts += events_of(g, "PublicMessageSubmitted")
-                .filter((e) -> { e.data.get("cut") == "true" })
-                .length();
-            i += 1;
-        }
-        assert.is_true(challenges > 0);
-        assert.is_true(replies > 0);
-        assert.is_true(cuts > 0)
+    test "classic7_v2 fuzz games valid chains (shard 1/5: 0..99)" {
+        assert.equal(V2_FUZZ_GAMES, 500);
+        assert_v2_fuzz_shard(0, 100)
     }
+
+    test "classic7_v2 fuzz games valid chains (shard 2/5: 100..199)" {
+        assert_v2_fuzz_shard(100, 200)
+    }
+
+    test "classic7_v2 fuzz games valid chains (shard 3/5: 200..299)" {
+        assert_v2_fuzz_shard(200, 300)
+    }
+
+    test "classic7_v2 fuzz games valid chains (shard 4/5: 300..399)" {
+        assert_v2_fuzz_shard(300, 400)
+    }
+
+    test "classic7_v2 fuzz games valid chains (shard 5/5: 400..499)" {
+        assert_v2_fuzz_shard(400, 500)
+    }
+}
+
+function assert_v2_fuzz_shard(start: int, end_exclusive: int) -> void
+    throws UnknownRulesetError | baml.errors.InvalidArgument
+{
+    let i = start;
+    let challenges = 0;
+    let replies = 0;
+    let cuts = 0;
+    while (i < end_exclusive) {
+        let g = run_scripted_fuzz_game(`fuzz-v2-${i}`, CLASSIC7_V2_ID, `v2-seed-${i}`);
+        assert.not_null(g.outcome);
+        assert.equal(g.phase, PhaseKind.Terminal);
+        assert.is_true(verify_event_chain(g.events, g.tip_hash).valid);
+        challenges += events_of(g, "ChallengeIssued").length();
+        replies += events_of(g, "ReplySubmitted").length();
+        cuts += events_of(g, "PublicMessageSubmitted")
+            .filter((e) -> { e.data.get("cut") == "true" })
+            .length();
+        i += 1;
+    }
+    assert.is_true(challenges > 0);
+    assert.is_true(replies > 0);
+    assert.is_true(cuts > 0)
 }
 
 // Plays day 1 and the start of day 2 of a v2 game with a known script, for the memory tests.

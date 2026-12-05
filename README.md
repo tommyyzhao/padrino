@@ -45,11 +45,12 @@ Three strictly segregated lanes:
 (cd backend && baml check && baml test && baml run ci_verify)
 (cd backend && baml pack -f serve -f worker -f run_match -f init_db -f recompute_ratings -f ci_verify -o dist/padrino)
 
-# Frontend (SvelteKit 5 + Noir Theater layout audit + SHA-256 verifier tests)
-(cd web && pnpm check && pnpm test && pnpm build)
+# Frontend (SvelteKit 5 + Noir Theater layout audit + SHA-256 verifier tests on Bun)
+bun install --frozen-lockfile
+bun run --cwd web lint && bun run --cwd web check && bun run --cwd web test && bun run --cwd web build
 
-# Cloudflare Edge Worker + Durable Objects + Container fallback
-(cd edge && pnpm check && pnpm dry-run)
+# Cloudflare Edge Worker + Durable Objects + Container fallback (on Bun)
+bun run --cwd edge check && bun run --cwd edge test && bun run --cwd edge dry-run
 ```
 
 ## License

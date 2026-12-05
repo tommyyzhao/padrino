@@ -1,10 +1,10 @@
-name: Padrino v2 CI/CD (Pure BAML + Cloudflare Edge + SvelteKit)
+name: Padrino v2 CI/CD (Pure BAML + Bun + Cloudflare Edge)
 
 on:
   push:
-    branches: [main, v2/baml-platform]
+    branches: [main]
   pull_request:
-    branches: [main, v2/baml-platform]
+    branches: [main]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -27,14 +27,22 @@ jobs:
         run: curl -fsSL https://pkg.boundaryml.com/install.sh | sh
       - name: Add BAML to PATH
         run: echo "$HOME/.baml/bin" >> "$GITHUB_PATH"
-      - name: BAML Format, Typecheck, Test & CI Verify
-        working-directory: backend
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.11"
+      - name: Parallel BAML Format, Typecheck, Sharded Tests & CI Verify
         run: |
           baml --version
-          baml fmt --check baml_src
-          baml check
-          baml test
-          baml run ci_verify
+          (cd backend && baml fmt --check baml_src) & p_fmt=$!
+          (cd backend && baml check) & p_chk=$!
+          bun scripts/baml-test-parallel.ts & p_tst=$!
+          (cd backend && baml run ci_verify) & p_ci=$!
+          fail=0
+          wait "$p_fmt" || fail=1
+          wait "$p_chk" || fail=1
+          wait "$p_tst" || fail=1
+          wait "$p_ci"  || fail=1
+          exit "$fail"
       - name: Pack Standalone Native Binary
         working-directory: backend
         run: |
@@ -42,44 +50,38 @@ jobs:
           baml pack -f serve -f worker -f run_match -f init_db -f recompute_ratings -f ci_verify -o dist/padrino
           ./dist/padrino --help
 
-  web:
-    name: SvelteKit Noir Theater
+  bun-web-edge:
+    name: Bun Workspace (Web + Cloudflare Edge)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          version: 11
-      - uses: actions/setup-node@v4
+          bun-version: "1.3.11"
+      - name: Cache Bun Global Store
+        uses: actions/cache@v4
         with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-      - name: Install, Lint, Check, Test & Build Web App
-        working-directory: web
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - name: Install Workspace Dependencies
+        run: bun install --frozen-lockfile
+      - name: Parallel Web & Edge Gates + Build
         run: |
-          pnpm install --frozen-lockfile || pnpm install
-          pnpm lint
-          pnpm check
-          pnpm test
-          pnpm build
-
-  edge:
-    name: Cloudflare Edge Worker
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: edge/pnpm-lock.yaml
-      - name: Install, Typecheck & Test Edge Worker
-        working-directory: edge
-        run: |
-          pnpm install --frozen-lockfile || pnpm install
-          pnpm check
-          pnpm test
+          (cd web && bun --bun svelte-kit sync)
+          (cd web && bun --bun eslint .) & p_wlint=$!
+          (cd web && bun --bun svelte-check --tsconfig ./tsconfig.json) & p_wchk=$!
+          (cd web && bun test) & p_wtst=$!
+          (cd web && bun --bun vite build) & p_wbld=$!
+          (cd edge && bun --bun tsc --noEmit) & p_echk=$!
+          (cd edge && bun test) & p_etst=$!
+          fail=0
+          wait "$p_wlint" || fail=1
+          wait "$p_wchk"  || fail=1
+          wait "$p_wtst"  || fail=1
+          wait "$p_wbld"  || fail=1
+          wait "$p_echk"  || fail=1
+          wait "$p_etst"  || fail=1
+          exit "$fail"
+      - name: Cloudflare Worker Bundle Dry-Run
+        run: bun run --cwd edge dry-run

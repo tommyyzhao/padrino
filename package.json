@@ -1,0 +1,17 @@
+{
+  "name": "padrino",
+  "private": true,
+  "packageManager": "bun@1.3.11",
+  "workspaces": ["web", "edge"],
+  "scripts": {
+    "dev": "bun run --cwd web dev",
+    "dev:edge": "bun run --cwd edge dev",
+    "lint": "bun run --cwd web lint",
+    "check": "bun run --cwd web check && bun run --cwd edge check",
+    "test": "bun run --cwd web test && bun run --cwd edge test",
+    "test:baml": "bun scripts/baml-test-parallel.ts",
+    "build": "bun run --cwd web build",
+    "dry-run": "bun run --cwd edge dry-run",
+    "ship": "sh scripts/ship.sh"
+  }
+}

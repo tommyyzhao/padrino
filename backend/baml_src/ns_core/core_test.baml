@@ -537,27 +537,78 @@ testset "CoreEngine" {
         assert.is_true(!vig.alive)
     }
 
-    test "1000-game seeded fuzz suite: 500 Classic 7 + 500 Salem 15 zero deadlocks and valid hash chains" {
-        let i = 0;
-        let classic_done = 0;
-        while (i < 500) {
-            let g = run_scripted_fuzz_game(`fuzz-c7-${i}`, CLASSIC7_ID, `c7-seed-${i}`);
-            assert.not_null(g.outcome);
-            assert.is_true(verify_event_chain(g.events, g.tip_hash).valid);
-            classic_done += 1;
-            i += 1;
-        }
-        assert.equal(classic_done, 500);
-
-        let j = 0;
-        let salem_done = 0;
-        while (j < 500) {
-            let g = run_scripted_fuzz_game(`fuzz-s15-${j}`, SALEM15_ID, `s15-seed-${j}`);
-            assert.not_null(g.outcome);
-            assert.is_true(verify_event_chain(g.events, g.tip_hash).valid);
-            salem_done += 1;
-            j += 1;
-        }
-        assert.equal(salem_done, 500)
+    test "1000-game seeded fuzz (Classic 7 shard 1/4: 0..124)" {
+        assert_fuzz_shard(CLASSIC7_ID, "fuzz-c7", "c7-seed", 0, 125)
     }
+
+    test "1000-game seeded fuzz (Classic 7 shard 2/4: 125..249)" {
+        assert_fuzz_shard(CLASSIC7_ID, "fuzz-c7", "c7-seed", 125, 250)
+    }
+
+    test "1000-game seeded fuzz (Classic 7 shard 3/4: 250..374)" {
+        assert_fuzz_shard(CLASSIC7_ID, "fuzz-c7", "c7-seed", 250, 375)
+    }
+
+    test "1000-game seeded fuzz (Classic 7 shard 4/4: 375..499)" {
+        assert_fuzz_shard(CLASSIC7_ID, "fuzz-c7", "c7-seed", 375, 500)
+    }
+
+    test "1000-game seeded fuzz (Salem 15 shard 1/10: 0..49)" {
+        assert_fuzz_shard(SALEM15_ID, "fuzz-s15", "s15-seed", 0, 50)
+    }
+
+    test "1000-game seeded fuzz (Salem 15 shard 2/10: 50..99)" {
+        assert_fuzz_shard(SALEM15_ID, "fuzz-s15", "s15-seed", 50, 100)
+    }
+
+    test "1000-game seeded fuzz (Salem 15 shard 3/10: 100..149)" {
+        assert_fuzz_shard(SALEM15_ID, "fuzz-s15", "s15-seed", 100, 150)
+    }
+
+    test "1000-game seeded fuzz (Salem 15 shard 4/10: 150..199)" {
+        assert_fuzz_shard(SALEM15_ID, "fuzz-s15", "s15-seed", 150, 200)
+    }
+
+    test "1000-game seeded fuzz (Salem 15 shard 5/10: 200..249)" {
+        assert_fuzz_shard(SALEM15_ID, "fuzz-s15", "s15-seed", 200, 250)
+    }
+
+    test "1000-game seeded fuzz (Salem 15 shard 6/10: 250..299)" {
+        assert_fuzz_shard(SALEM15_ID, "fuzz-s15", "s15-seed", 250, 300)
+    }
+
+    test "1000-game seeded fuzz (Salem 15 shard 7/10: 300..349)" {
+        assert_fuzz_shard(SALEM15_ID, "fuzz-s15", "s15-seed", 300, 350)
+    }
+
+    test "1000-game seeded fuzz (Salem 15 shard 8/10: 350..399)" {
+        assert_fuzz_shard(SALEM15_ID, "fuzz-s15", "s15-seed", 350, 400)
+    }
+
+    test "1000-game seeded fuzz (Salem 15 shard 9/10: 400..449)" {
+        assert_fuzz_shard(SALEM15_ID, "fuzz-s15", "s15-seed", 400, 450)
+    }
+
+    test "1000-game seeded fuzz (Salem 15 shard 10/10: 450..499)" {
+        assert_fuzz_shard(SALEM15_ID, "fuzz-s15", "s15-seed", 450, 500)
+    }
+}
+
+function assert_fuzz_shard(
+    ruleset_id: string,
+    game_prefix: string,
+    seed_prefix: string,
+    start: int,
+    end_exclusive: int,
+) -> void throws UnknownRulesetError | baml.errors.InvalidArgument {
+    let i = start;
+    let done = 0;
+    while (i < end_exclusive) {
+        let g = run_scripted_fuzz_game(`${game_prefix}-${i}`, ruleset_id, `${seed_prefix}-${i}`);
+        assert.not_null(g.outcome);
+        assert.is_true(verify_event_chain(g.events, g.tip_hash).valid);
+        done += 1;
+        i += 1;
+    }
+    assert.equal(done, end_exclusive - start)
 }
