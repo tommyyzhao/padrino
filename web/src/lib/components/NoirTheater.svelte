@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { TheaterBeat, TimelinePayload } from '$lib/types';
-  import { fetchBundle, LAB_COLOR_MAP, verifyBundleHashChain } from '$lib/api';
+  import { fetchBundle, verifyBundleHashChain } from '$lib/api';
   import { formatPhase, formatRole, formatRuleset, formatWinner } from '$lib/format';
   import {
     deriveSnapshotAtBeat,

@@ -225,6 +225,7 @@ function plan_set_file(
     set_seed: string,
     models_csv: string,
     time_limit_s: int = V2_CALL_TIME_LIMIT_SECONDS,
+    local_url: string = "",
 ) -> string
     throws baml.errors.InvalidArgument
         | baml.errors.Io
@@ -242,6 +243,7 @@ function plan_set_file(
         arm: arm,
         challenges: challenges,
         time_limit_s: time_limit_s,
+        local_url: if (local_url) { local_url } else { null },
         protocol_version: protocol_version(root.core.CLASSIC7_V2_ID, challenges, time_limit_s),
         models: models,
         games: root.core.plan_set(set_id, set_seed, models),

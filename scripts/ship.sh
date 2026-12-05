@@ -45,7 +45,7 @@ t0=$(date +%s)
 pid_baml=$!
 
 (
-  pnpm -C web check && pnpm -C web test
+  pnpm -C web lint && pnpm -C web check && pnpm -C web test
 ) >"$tmp/web.log" 2>&1 &
 pid_web=$!
 

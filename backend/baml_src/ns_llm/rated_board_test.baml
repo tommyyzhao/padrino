@@ -45,6 +45,7 @@ testset "RatedBoard" {
         assert.equal(plan.arm, "rated");
         assert.is_true(!plan.challenges);
         assert.equal(plan.time_limit_s, 90);
+        assert.equal(plan.local_url, null);
         assert.equal(
             plan.protocol_version,
             protocol_version(root.core.CLASSIC7_V2_ID, false, 90),
@@ -58,7 +59,19 @@ testset "RatedBoard" {
         }
         assert.equal(seeds.keys().length(), 21);
         assert.equal(pairs.keys().length(), 21);
-        assert.equal(slot_game_id("s1", plan.arm, 3, 1), "s1-rated-g3-a1")
+        assert.equal(slot_game_id("s1", plan.arm, 3, 1), "s1-rated-g3-a1");
+
+        // Explicit local_url is persisted in the rated plan file for run_block verification.
+        plan_set_file(
+            out,
+            "s1",
+            "seed",
+            TEST_MODELS.join(","),
+            time_limit_s = 90,
+            local_url = "http://127.0.0.1:11434/v1",
+        );
+        let local_plan = baml.json.decode<BlockPlanFile>(baml.fs.read(`${out}/rated/plan.json`));
+        assert.equal(local_plan.local_url, "http://127.0.0.1:11434/v1")
     }
 
     test "house labels for the pilot lineup" {

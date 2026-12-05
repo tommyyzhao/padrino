@@ -55,10 +55,11 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
-      - name: Install, Check, Test & Build Web App
+      - name: Install, Lint, Check, Test & Build Web App
         working-directory: web
         run: |
           pnpm install --frozen-lockfile || pnpm install
+          pnpm lint
           pnpm check
           pnpm test
           pnpm build

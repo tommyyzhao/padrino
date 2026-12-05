@@ -57,11 +57,15 @@
     ]);
     const ratedList = ratedRes.status === 'fulfilled' ? ratedRes.value.games : [];
     const allList = allRes.status === 'fulfilled' ? allRes.value.games : [];
-    // Prefer newest compact Set 2+ games first when drama ties, while keeping balanced Town/Mafia picks.
+    // Prefer compact Set 2+ games over Set 1 when drama is close, keeping balanced Town/Mafia picks.
+    const compactSetRank = (blockId: string): number => {
+      const m = /-s(\d+)$/.exec(blockId);
+      return m ? Number(m[1]) : 1;
+    };
     const rankedRated = [...ratedList].sort((a, b) => {
-      const aS2 = a.block_id.includes('-s2') ? 1 : 0;
-      const bS2 = b.block_id.includes('-s2') ? 1 : 0;
-      if (Math.abs(b.drama_score - a.drama_score) < 0.6 && aS2 !== bS2) return bS2 - aS2;
+      const aRank = compactSetRank(a.block_id) >= 2 ? 1 : 0;
+      const bRank = compactSetRank(b.block_id) >= 2 ? 1 : 0;
+      if (Math.abs(b.drama_score - a.drama_score) < 0.6 && aRank !== bRank) return bRank - aRank;
       return b.drama_score - a.drama_score;
     });
     featuredGames = rankedRated.length > 0 ? pickBalancedFeatured(rankedRated) : allList.slice(0, 5);
