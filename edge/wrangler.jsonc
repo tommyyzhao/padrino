@@ -4,7 +4,10 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
-  "workers_dev": true,
+  "workers_dev": false,
+  "observability": {
+    "enabled": true
+  },
   "routes": [
     {
       "pattern": "padrino.tz.mt",
@@ -40,10 +43,6 @@
       {
         "name": "MATCH_ROOM",
         "class_name": "MatchRoomDO"
-      },
-      {
-        "name": "BAML_CONTAINER",
-        "class_name": "PadrinoBamlContainer"
       }
     ]
   },
@@ -51,18 +50,14 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["DeskDO", "MatchRoomDO", "PadrinoBamlContainer"]
-    }
-  ],
-  "containers": [
+    },
     {
-      "class_name": "PadrinoBamlContainer",
-      "image": "../backend/Dockerfile",
-      "instance_type": "lite",
-      "max_instances": 2
+      "tag": "v2",
+      "deleted_classes": ["PadrinoBamlContainer"]
     }
   ],
   "vars": {
     "PUBLIC_BASE_URL": "https://padrino.tz.mt",
-    "MESH_FAILOVER_TIMEOUT_MS": "20000"
+    "BUILD_SHA": "dev"
   }
 }

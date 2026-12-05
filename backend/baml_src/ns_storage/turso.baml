@@ -82,10 +82,15 @@ function sql_int(v: int) -> TursoArg throws never {
 }
 
 function sql_float(v: float) -> TursoArg throws never {
-    // Turso Hrana HTTP JSON accepts float value as string or number; stringify cleanly
+    // Guard against NaN / +/-Infinity which are invalid in JSON / Hrana payloads.
+    let safe = if (v != v || v > 1.0e308 || v < -1.0e308) {
+        0.0
+    } else {
+        v
+    };
     TursoArg {
         type: "float",
-        value: `${v}`,
+        value: `${safe}`,
     }
 }
 
@@ -137,7 +142,7 @@ class TursoClient {
         }
     }
 
-    function pipeline_raw(self, stmts: TursoStmt[]) -> json
+    function pipeline_raw(self, stmts: TursoStmt[], check_errors: bool = true) -> json
         throws TursoError
             | baml.errors.Io
             | baml.errors.Timeout
@@ -161,7 +166,28 @@ class TursoClient {
                 message: text.slice(0, 400),
             };
         }
-        baml.json.parse(text)
+        let parsed = baml.json.parse(text);
+        if (check_errors) {
+            let empty_res: json[] = [];
+            let results: json[] = baml.json.to<json[]>(
+                baml.json.path(parsed, ".results") catch_all (_) {
+                    _ => baml.json.from(empty_res),
+                },
+            ) catch_all (_) {
+                _ => empty_res,
+            };
+            for (let r in results) {
+                let kind = baml.json.path_or<string>(r, ".type", "");
+                if (kind == "error") {
+                    let msg = baml.json.path_or<string>(r, ".error.message", "turso_sql_error");
+                    throw TursoError {
+                        status: 200,
+                        message: msg.slice(0, 400),
+                    };
+                }
+            }
+        }
+        parsed
     }
 
     function ensure_schema(self) -> int
@@ -172,7 +198,8 @@ class TursoClient {
             | baml.json.ParseError
     {
         let stmts = TURSO_SCHEMA_STATEMENTS.map((s) -> { TursoStmt { sql: s, args: [] } });
-        self.pipeline_raw(stmts);
+        // Idempotent schema migrations may include ALTER TABLE statements on existing columns.
+        self.pipeline_raw(stmts, check_errors = false);
         stmts.length()
     }
 
@@ -188,6 +215,10 @@ class TursoClient {
             | baml.json.ParseError
     {
         let stmts: TursoStmt[] = [
+            TursoStmt {
+                sql: "BEGIN",
+                args: [],
+            },
             TursoStmt {
                 sql: `
                     INSERT OR REPLACE INTO games (
@@ -266,6 +297,10 @@ class TursoClient {
             });
             idx += 1;
         }
+        stmts.push(TursoStmt {
+            sql: "COMMIT",
+            args: [],
+        });
         self.pipeline_raw(stmts);
     }
 

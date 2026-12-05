@@ -15,8 +15,66 @@ class IngestBundleRequest {
 
 class MeshJob {
     lease_id: string,
+    epoch: int?,
     kind: string,
     payload_json: string,
+}
+
+function pad2(n: int) -> string throws never {
+    if (n < 10) {
+        `0${n}`
+    } else {
+        `${n}`
+    }
+}
+
+function pad4(n: int) -> string throws never {
+    if (n < 10) {
+        `000${n}`
+    } else if (n < 100) {
+        `00${n}`
+    } else if (n < 1000) {
+        `0${n}`
+    } else {
+        `${n}`
+    }
+}
+
+// Formats a Unix epoch timestamp (seconds) as UTC ISO-8601 (Howard Hinnant civil_from_days).
+function unix_secs_to_iso(secs: int) -> string throws never {
+    let s = if (secs < 0) { 0 } else { secs };
+    let z = (s / 86400) + 719468;
+    let era = z / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y0 = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if (mp < 10) { mp + 3 } else { mp - 9 };
+    let y = if (m <= 2) { y0 + 1 } else { y0 };
+    let rem = s % 86400;
+    let hh = rem / 3600;
+    let mm = rem % 3600 / 60;
+    let ss = rem % 60;
+    `${pad4(y)}-${pad2(m)}-${pad2(d)}T${pad2(hh)}:${pad2(mm)}:${pad2(ss)}Z`
+}
+
+// Wall-clock UTC ISO-8601 timestamp for server/CLI boundary audit metadata (never used in ns_core).
+function current_utc_iso() -> string throws never {
+    let ms = baml.time.Instant.now().to_timestamp_milliseconds().to_int() catch_all (_) {
+        _ => 0,
+    };
+    unix_secs_to_iso(ms / 1000)
+}
+
+function resolve_now_iso(explicit_iso: string) -> string throws never {
+    let trimmed = explicit_iso.trim();
+    if (trimmed.length() > 0) {
+        trimmed
+    } else {
+        current_utc_iso()
+    }
 }
 
 function json_response(status: int, body: string) -> baml.http.Response throws never {
@@ -154,14 +212,15 @@ function handle_http_request(req: baml.http.ServerRequest) -> baml.http.Response
         return handle_ingest_bundle(req.body);
     }
 
-    // Internal scale-to-zero Cloudflare Container execution endpoint
+    // Internal execution endpoint (fail-closed: requires non-empty PADRINO_MESH_SECRET)
     if (path == "/internal/execute" && req.method == "POST") {
         let expected = root.storage.safe_env("PADRINO_MESH_SECRET");
-        if (expected != null && expected.length() > 0) {
-            let auth = req.headers.get("authorization") ?? "";
-            if (auth != `Bearer ${expected}`) {
-                return json_response(401, `{"error":"unauthorized"}`);
-            }
+        if (expected == null || expected.length() == 0) {
+            return json_response(401, `{"error":"mesh_secret_not_configured"}`);
+        }
+        let auth = req.headers.get("authorization") ?? "";
+        if (auth != `Bearer ${expected}`) {
+            return json_response(401, `{"error":"unauthorized"}`);
         }
         let parsed = baml.json.parse(req.body) catch_all (_) {
             _ => {
@@ -169,7 +228,7 @@ function handle_http_request(req: baml.http.ServerRequest) -> baml.http.Response
             },
         };
         let kind = baml.json.path_or<string>(parsed, ".kind", "");
-        let now_iso = baml.json.path_or<string>(parsed, ".now_iso", "2026-11-28T00:00:00Z");
+        let now_iso = resolve_now_iso(baml.json.path_or<string>(parsed, ".now_iso", ""));
         if (kind == "recompute_ratings") {
             return json_response(200, recompute_all_arena_ratings(now_iso));
         }
@@ -219,8 +278,8 @@ function handle_http_request(req: baml.http.ServerRequest) -> baml.http.Response
     json_response(404, `{"error":"not_found"}`)
 }
 
-// Starts the standalone BAML HTTP server (used locally, in CI E2E, and in Cloudflare Container fallback).
-function serve_http(bind_addr: string = "0.0.0.0:8080") -> void throws baml.errors.Io {
+// Starts the standalone BAML HTTP server (loopback-only by default for safety).
+function serve_http(bind_addr: string = "127.0.0.1:8080") -> void throws baml.errors.Io {
     let srv = baml.http.Server.bind(bind_addr);
     log.info(`Padrino BAML v2 server listening on ${srv.addr()}`);
     srv.serve((req) -> { handle_http_request(req) });
@@ -285,8 +344,9 @@ function run_mesh_worker_loop(
             };
             if (job != null && job.lease_id.length() > 0) {
                 log.info(`claimed mesh lease ${job.lease_id} (${job.kind})`);
+                let now_iso = current_utc_iso();
                 let result_str = if (job.kind == "recompute_ratings") {
-                    recompute_all_arena_ratings("2026-11-28T00:00:00Z")
+                    recompute_all_arena_ratings(now_iso)
                 } else if (job.kind == "run_match") {
                     let parsed = baml.json.parse(job.payload_json) catch_all (_) {
                         _ => null,
@@ -333,13 +393,12 @@ function run_mesh_worker_loop(
                         tts_model: "gemini-3.8-flash-tts",
                         max_tts_clips: 18,
                     };
-                    let done = root.llm
-                        .run_live_match(mspec, media, "2026-11-28T00:00:00Z") catch_all (e) {
-                            _ => {
-                                log.error(`mesh match failed: ${e}`);
-                                null
-                            },
-                        };
+                    let done = root.llm.run_live_match(mspec, media, now_iso) catch_all (e) {
+                        _ => {
+                            log.error(`mesh match failed: ${e}`);
+                            null
+                        },
+                    };
                     if (done != null) {
                         let turso = root.storage.TursoClient.from_env() catch_all (_) {
                             _ => null,
@@ -352,7 +411,7 @@ function run_mesh_worker_loop(
                                 _ => null,
                             };
                         }
-                        recompute_all_arena_ratings("2026-11-28T00:00:00Z");
+                        recompute_all_arena_ratings(current_utc_iso());
                         baml.json.stringify(done.summary) catch_all (_) {
                             _ => `{"ok":true}`,
                         }
@@ -363,7 +422,7 @@ function run_mesh_worker_loop(
                     `{"ok":false,"error":"unknown_job_kind"}`
                 };
 
-                // Report completion back to DeskDO
+                // Report completion back to DeskDO with epoch fencing
                 let ack = baml.http.Request.from_url(`${edge_url}/internal/mesh/complete`)
                     .set_method("POST")
                     .set_headers({
@@ -374,6 +433,7 @@ function run_mesh_worker_loop(
                         baml.json.stringify({
                             "lease_id": job.lease_id,
                             "node_id": node_id,
+                            "epoch": job.epoch ?? 0,
                             "result": result_str,
                         }) catch_all (_) {
                             _ => "{}",

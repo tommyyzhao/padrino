@@ -6,14 +6,21 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  BAML_CACHE_VERSION: "0.26.0"
 
 jobs:
   baml-backend:
     name: BAML Core, Ratings, Desk & Pack
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - name: Cache BAML Toolchain
@@ -21,8 +28,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.baml
-          key: baml-0.26-${{ runner.os }}
-      - name: Install BAML 0.26.x Toolchain
+          key: baml-${{ env.BAML_CACHE_VERSION }}-${{ runner.os }}
+      - name: Install BAML Toolchain
         if: steps.baml-cache.outputs.cache-hit != 'true'
         run: curl -fsSL https://pkg.boundaryml.com/install.sh | sh
       - name: Add BAML to PATH
@@ -43,16 +50,18 @@ jobs:
           wait "$p_tst" || fail=1
           wait "$p_ci"  || fail=1
           exit "$fail"
-      - name: Pack Standalone Native Binary
+      - name: Pack Standalone Native Binary & Smoke-Verify
         working-directory: backend
         run: |
           mkdir -p dist
           baml pack -f serve -f worker -f run_match -f init_db -f recompute_ratings -f ci_verify -o dist/padrino
           ./dist/padrino --help
+          ./dist/padrino ci_verify
 
   bun-web-edge:
     name: Bun Workspace (Web + Cloudflare Edge)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2

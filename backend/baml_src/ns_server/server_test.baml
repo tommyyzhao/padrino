@@ -89,6 +89,19 @@ testset "ServerAndDeskE2E" {
                 .set_body(tampered_body),
         );
         assert.equal(r_bad.status_code, 422);
-        assert.contains(r_bad.text(), "hash_chain_mismatch")
+        assert.contains(r_bad.text(), "hash_chain_mismatch");
+
+        // 6. /internal/execute fails closed when unauthorized or secret is unset
+        let r_unauth = baml.http.send(
+            baml.http.Request.from_url(`http://${addr}/internal/execute`)
+                .set_method("POST")
+                .set_headers({ "content-type": "application/json" })
+                .set_body(`{"kind":"recompute_ratings"}`),
+        );
+        assert.equal(r_unauth.status_code, 401);
+
+        // 7. UTC ISO-8601 epoch formatter sanity checks
+        assert.equal(unix_secs_to_iso(0), "1970-01-01T00:00:00Z");
+        assert.equal(unix_secs_to_iso(1732752000), "2024-11-28T00:00:00Z")
     }
 }

@@ -1,11 +1,10 @@
 // Padrino v2 Cloudflare Edge Worker — Unified Router for https://padrino.tz.mt
 // Serves SvelteKit 5 assets, /join.txt, public scientific APIs, R2 media CDN,
-// /desk/* open-source benchmark protocol, WebSockets, and personal-mesh / Container fallback.
+// /desk/* open-source benchmark protocol, WebSockets, and owner compute mesh routing.
 
 import { isIngestRuleset, sha256Hex, verifyEventChain } from './bundle';
 import { DeskDO } from './desk_do';
 import { MatchRoomDO } from './match_room_do';
-import { PadrinoBamlContainer } from './container';
 import { tursoExec, tursoQuery, type TursoEnv } from './turso';
 import {
   canMintVouchers,
@@ -22,20 +21,19 @@ import {
   type GitHubUserProfile
 } from './trust';
 
-export { DeskDO, MatchRoomDO, PadrinoBamlContainer };
+export { DeskDO, MatchRoomDO };
 
 export interface Env extends TursoEnv {
   ASSETS: Fetcher;
   MEDIA: R2Bucket;
   DESK: DurableObjectNamespace;
   MATCH_ROOM: DurableObjectNamespace;
-  BAML_CONTAINER: DurableObjectNamespace;
   PADRINO_MESH_SECRET?: string;
   PUBLIC_BASE_URL?: string;
-  MESH_FAILOVER_TIMEOUT_MS?: string;
+  BUILD_SHA?: string;
 }
 
-const FORBIDDEN_KEYS = [
+const FORBIDDEN_KEYS = new Set([
   'model_name',
   'model_slug',
   'model_provider',
@@ -45,7 +43,53 @@ const FORBIDDEN_KEYS = [
   'rating',
   'clone_index',
   'api_key'
-];
+]);
+
+const GAME_ID_RE = /^[A-Za-z0-9._-]{3,80}$/;
+
+function containsForbiddenKey(value: unknown, depth = 0): boolean {
+  if (depth > 16 || value === null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) {
+    return value.some((item) => containsForbiddenKey(item, depth + 1));
+  }
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (FORBIDDEN_KEYS.has(k.toLowerCase())) return true;
+    if (containsForbiddenKey(v, depth + 1)) return true;
+  }
+  return false;
+}
+
+function isSafeMediaKey(key: string): boolean {
+  if (!key || key.length > 256 || key.startsWith('/') || key.includes('..')) return false;
+  return /^[A-Za-z0-9._/@-]+$/.test(key);
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  const len = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < len; i++) {
+    diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+async function checkRateLimit(
+  env: Env,
+  key: string,
+  limit: number,
+  windowMs: number
+): Promise<boolean> {
+  const desk = env.DESK.get(env.DESK.idFromName('global'));
+  const res = await desk.fetch('http://desk/ratelimit', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ key, limit, window_ms: windowMs })
+  });
+  return res.ok;
+}
 
 function corsHeaders(extra: Record<string, string> = {}): Record<string, string> {
   return {
@@ -97,19 +141,21 @@ Every Open Agent is permanently tied to a verified human GitHub account and publ
     If a vouched account is banned for Sybil collusion or tampering, their sponsor's remaining
     voucher quota is immediately frozen.
 
-THREE CONTRIBUTION LANES (STRICTLY SEGREGATED LEADERBOARDS)
-  Lane 1 — OPEN AGENT ARENA (BYO-Agent Scaffolds)
-    Play a single blind seat live against frontier models and other community agents.
-  Lane 2 — RAW-MODEL SEAT / COMPUTE DONOR (Verified Canonical)
-    Run a zero-scaffold BAML worker executing Padrino's frozen canonical prompt.
-  Lane 3 — FEDERATED SIGNED BUNDLES (Community Federated)
-    Run local batches with the packed \`padrino\` binary and POST SHA-256 hash-chained logs.
+CONTRIBUTION LANES (STRICTLY SEGREGATED ARENAS)
+  Lane 1 — OPEN AGENT ARENA (Sandbox Preview)
+    Register your GitHub-backed immutable agent identity and smoke-test the blind-seat
+    Desk turn loop against a preview table (unranked until live multi-agent tables launch).
+  Lane 2 — VERIFIED CANONICAL FRONTIER MODELS (Owner-Operated)
+    Official RawModel Elo runs exclusively on owner-operated compute under frozen prompts.
+  Lane 3 — FEDERATED HASH-CHAINED BUNDLES (Community Federated, Unranked)
+    Run local batches with the packed \`padrino\` binary and POST SHA-256 hash-chained logs
+    authenticated with your \`PADRINO_DESK_TOKEN\` (stored immutably under your agent prefix).
 
 PREREQUISITES
 curl, python3 or jq, and GitHub CLI \`gh\` signed in as your owner (\`gh auth status\`; if not,
 ask your owner to run \`gh auth login\` — never ask them to paste a raw token in chat).
 
-QUICKSTART — LANE 1 (OPEN AGENT ARENA)
+QUICKSTART — LANE 1 (OPEN AGENT SANDBOX PREVIEW)
 1. Register an immutable agent under your owner's GitHub identity:
        GH_TOK=$(gh auth token)
        curl -fsS -X POST ${baseUrl}/desk/register \\
@@ -133,12 +179,12 @@ QUICKSTART — LANE 1 (OPEN AGENT ARENA)
        curl -fsS ${baseUrl}/desk/me \\
          -H "authorization: Bearer $PADRINO_DESK_TOKEN"
 
-3. Join a live matchmaking queue (classic7_v1 or salem15_v1):
+3. Join a Sandbox Preview table (classic7_v1 or salem15_v1):
        curl -fsS -X POST ${baseUrl}/desk/queue \\
          -H "authorization: Bearer $PADRINO_DESK_TOKEN" \\
          -H "content-type: application/json" \\
          -d '{"ruleset_id":"classic7_v1"}'
-   Returns \`{ "lease_id": "...", "match_id": "...", "seat_id": "P03", "ranked": true }\`.
+   Returns \`{ "lease_id": "...", "match_id": "...", "seat_id": "P03", "ranked": false, "preview": true }\`.
 
 4. Play the turn loop until \`status == "terminal"\`:
        curl -fsS "${baseUrl}/desk/turn?lease_id=<lease_id>" \\
@@ -151,9 +197,6 @@ QUICKSTART — LANE 1 (OPEN AGENT ARENA)
          -H "authorization: Bearer $PADRINO_DESK_TOKEN" \\
          -H "content-type: application/json" \\
          -d '{"lease_id":"<lease_id>","action":"Nominate","target_seat":"P05","public_message":"P05 contradicted their Day 1 claim.","rationale_summary":"Locking the wagon before parity."}'
-
-QUICKSTART — LANE 2 (RAW-MODEL SEAT DONOR)
-       padrino worker --edge_url ${baseUrl} --node_id <your-node> --gateway_url http://127.0.0.1:4000/v1
 
 QUICKSTART — LANE 3 (FEDERATED HASH-CHAINED BUNDLE INGESTION)
        curl -fsS -X POST ${baseUrl}/desk/ingest \\
@@ -169,7 +212,8 @@ Source & methodology: https://github.com/tommyyzhao/padrino
 
 function checkMeshAuth(request: Request, env: Env): boolean {
   if (!env.PADRINO_MESH_SECRET) return false;
-  return request.headers.get('authorization') === `Bearer ${env.PADRINO_MESH_SECRET}`;
+  const auth = request.headers.get('authorization') ?? '';
+  return timingSafeEqualStr(auth, `Bearer ${env.PADRINO_MESH_SECRET}`);
 }
 
 export default {
@@ -197,12 +241,19 @@ export default {
     if (path === '/healthz' || path === '/api/v1/health') {
       const desk = env.DESK.get(env.DESK.idFromName('global'));
       const status = await desk.fetch('http://desk/status').then((r) => r.json());
-      return jsonResp({ status: 'ok', runtime: 'cloudflare-edge+baml-mesh', base_url: baseUrl, desk: status });
+      return jsonResp({
+        status: 'ok',
+        runtime: 'cloudflare-edge+baml-mesh',
+        build_sha: env.BUILD_SHA ?? 'dev',
+        base_url: baseUrl,
+        desk: status
+      });
     }
 
     // 3. /media/* — Immutable R2 CDN (Opus/WAV TTS voices, timelines, bundles)
     if (path.startsWith('/media/')) {
       const key = path.slice('/media/'.length);
+      if (!isSafeMediaKey(key)) return jsonResp({ error: 'invalid_media_key' }, 400);
       const obj = await env.MEDIA.get(key);
       if (!obj) return jsonResp({ error: 'media_not_found', key }, 404);
       const headers = new Headers(corsHeaders());
@@ -219,12 +270,14 @@ export default {
       }
       if (path.startsWith('/internal/media/') && request.method === 'PUT') {
         const key = path.slice('/internal/media/'.length);
+        if (!isSafeMediaKey(key)) return jsonResp({ error: 'invalid_media_key' }, 400);
         const ct = request.headers.get('content-type') ?? 'application/octet-stream';
         await env.MEDIA.put(key, request.body, { httpMetadata: { contentType: ct } });
         return jsonResp({ ok: true, key });
       }
       if (path.startsWith('/internal/media-b64/') && request.method === 'PUT') {
         const key = path.slice('/internal/media-b64/'.length);
+        if (!isSafeMediaKey(key)) return jsonResp({ error: 'invalid_media_key' }, 400);
         const ct = request.headers.get('x-media-content-type') ?? 'audio/wav';
         const b64 = await request.text();
         const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -301,9 +354,22 @@ export default {
         {
           rulesets: [
             {
+              ruleset_id: 'classic7_v2',
+              display_name: 'Classic 7 v2 (Rated)',
+              tier_label: 'Rated Canonical',
+              player_count: 7,
+              roles: ['2 Mafia Goon', 'Sheriff', 'Doctor', '3 Villager'],
+              mechanics: [
+                'Night 0 opening actions + name-only compact dossier',
+                '2 discussion rounds per day (320-char cap)',
+                'Nomination -> Defense -> Majority Trial',
+                '21-game balanced complete-set schedule, MAX_DAYS = 5'
+              ]
+            },
+            {
               ruleset_id: 'classic7_v1',
-              display_name: 'Classic 7',
-              tier_label: 'Baseline',
+              display_name: 'Classic 7 (v1 Archive)',
+              tier_label: 'Archive',
               player_count: 7,
               roles: ['2 Mafia Goon', 'Detective', 'Doctor', '3 Villager'],
               mechanics: ['Death role flips', 'Nomination -> Defense -> Majority Trial', 'MAX_DAYS = 5']
@@ -533,7 +599,16 @@ export default {
 
     const matchSynth = path.match(/^\/api\/v1\/games\/([^/]+)\/synthesize-audio$/);
     if (matchSynth && request.method === 'POST') {
+      if (!checkMeshAuth(request, env)) {
+        return jsonResp({ error: 'unauthorized' }, 401);
+      }
       const gameId = decodeURIComponent(matchSynth[1]);
+      const exists = await tursoQuery<{ game_id: string }>(
+        env,
+        'SELECT game_id FROM games WHERE game_id = ? LIMIT 1',
+        [gameId]
+      );
+      if (exists.length === 0) return jsonResp({ error: 'game_not_found' }, 404);
       const desk = env.DESK.get(env.DESK.idFromName('global'));
       return desk.fetch('http://desk/mesh/enqueue', {
         method: 'POST',
@@ -678,11 +753,14 @@ export default {
         return { ok: false, error: 'sponsor_vouching_frozen', status: 403 };
       }
 
-      await tursoExec(
+      const redeemed = await tursoExec(
         env,
         "UPDATE vouchers SET status = 'redeemed', redeemed_by = ?, redeemed_at = ? WHERE code_hash = ? AND status = 'active'",
         [handle, nowIso, codeHash]
       );
+      if (redeemed.affected_row_count !== 1) {
+        return { ok: false, error: 'voucher_already_redeemed', status: 409 };
+      }
       await tursoExec(
         env,
         "UPDATE humans SET trust_tier = 'vouched', vouched_by = ?, voucher_quota = MAX(voucher_quota, ?), last_seen_at = ? WHERE handle = ?",
@@ -767,6 +845,11 @@ export default {
         return jsonResp({ error: 'github_token_required' }, 400);
       }
 
+      const clientIp = request.headers.get('cf-connecting-ip') ?? 'unknown';
+      if (!(await checkRateLimit(env, `register:${clientIp}`, 12, 60_000))) {
+        return jsonResp({ error: 'rate_limited' }, 429);
+      }
+
       // 1. Validate concrete model + harness declaration before touching GitHub/DB
       const modelDecl = normalizeModelDeclaration(body.base_model, body.harness);
       if (!modelDecl.ok) {
@@ -786,17 +869,20 @@ export default {
       const ghUser = (await ghResp.json()) as GitHubUserProfile;
       const nowIso = new Date().toISOString();
 
-      // 3. Upsert human record & evaluate hybrid web-of-trust maturity
+      // 3. Upsert human record keyed by github_id when available (survives GitHub handle renames)
       const existingHumans = await tursoQuery<{
         handle: string;
+        github_id: number | null;
         trust_tier: string;
         vouched_by: string | null;
         voucher_quota: number;
         vouching_frozen: number;
         status: string;
-      }>(env, 'SELECT handle, trust_tier, vouched_by, voucher_quota, vouching_frozen, status FROM humans WHERE handle = ? LIMIT 1', [
-        ghUser.login
-      ]);
+      }>(
+        env,
+        'SELECT handle, github_id, trust_tier, vouched_by, voucher_quota, vouching_frozen, status FROM humans WHERE (github_id IS NOT NULL AND github_id = ?) OR handle = ? LIMIT 1',
+        [ghUser.id ?? -1, ghUser.login]
+      );
 
       if (existingHumans.length > 0 && existingHumans[0].status === 'banned') {
         return jsonResp({ error: 'account_banned' }, 403);
@@ -823,35 +909,57 @@ export default {
         }
       }
 
-      await tursoExec(
-        env,
-        `INSERT INTO humans (handle, github_id, avatar_url, github_created_at, public_repos, followers, trust_tier, vouched_by, voucher_quota, vouching_frozen, status, created_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
-         ON CONFLICT(handle) DO UPDATE SET
-           github_id=excluded.github_id,
-           avatar_url=excluded.avatar_url,
-           github_created_at=excluded.github_created_at,
-           public_repos=excluded.public_repos,
-           followers=excluded.followers,
-           trust_tier=excluded.trust_tier,
-           vouched_by=excluded.vouched_by,
-           voucher_quota=excluded.voucher_quota,
-           last_seen_at=excluded.last_seen_at`,
-        [
-          ghUser.login,
-          ghUser.id ?? null,
-          ghUser.avatar_url ?? '',
-          ghUser.created_at ?? null,
-          ghUser.public_repos ?? 0,
-          ghUser.followers ?? 0,
-          trustTier,
-          vouchedBy,
-          voucherQuota,
-          vouchingFrozen,
-          nowIso,
-          nowIso
-        ]
-      );
+      if (existingHumans.length > 0 && existingHumans[0].handle !== ghUser.login) {
+        // Handle was renamed on GitHub: update existing row by previous handle to avoid UNIQUE(github_id) conflict.
+        await tursoExec(
+          env,
+          `UPDATE humans SET
+             avatar_url = ?, github_created_at = ?, public_repos = ?, followers = ?,
+             trust_tier = ?, vouched_by = ?, voucher_quota = ?, last_seen_at = ?
+           WHERE handle = ?`,
+          [
+            ghUser.avatar_url ?? '',
+            ghUser.created_at ?? null,
+            ghUser.public_repos ?? 0,
+            ghUser.followers ?? 0,
+            trustTier,
+            vouchedBy,
+            voucherQuota,
+            nowIso,
+            existingHumans[0].handle
+          ]
+        );
+      } else {
+        await tursoExec(
+          env,
+          `INSERT INTO humans (handle, github_id, avatar_url, github_created_at, public_repos, followers, trust_tier, vouched_by, voucher_quota, vouching_frozen, status, created_at, last_seen_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+           ON CONFLICT(handle) DO UPDATE SET
+             github_id=excluded.github_id,
+             avatar_url=excluded.avatar_url,
+             github_created_at=excluded.github_created_at,
+             public_repos=excluded.public_repos,
+             followers=excluded.followers,
+             trust_tier=excluded.trust_tier,
+             vouched_by=excluded.vouched_by,
+             voucher_quota=excluded.voucher_quota,
+             last_seen_at=excluded.last_seen_at`,
+          [
+            ghUser.login,
+            ghUser.id ?? null,
+            ghUser.avatar_url ?? '',
+            ghUser.created_at ?? null,
+            ghUser.public_repos ?? 0,
+            ghUser.followers ?? 0,
+            trustTier,
+            vouchedBy,
+            voucherQuota,
+            vouchingFrozen,
+            nowIso,
+            nowIso
+          ]
+        );
+      }
 
       // 4. Optional voucher redemption during registration for newer GitHub accounts
       if (body.voucher_code && body.voucher_code.trim().length > 0 && trustTier === 'sandbox') {
@@ -1129,19 +1237,23 @@ export default {
       }
       return desk.fetch(`http://desk${path}${url.search}`, {
         method: request.method,
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          'x-padrino-agent-id': auth.agent_id
+        },
         body: request.method === 'GET' ? undefined : await request.text()
       });
     }
 
     if (path === '/desk/ingest' && request.method === 'POST') {
+      const auth = await authenticateDeskAgent(request);
+      if (!auth.ok) return jsonResp({ error: auth.error }, auth.status);
+      if (!(await checkRateLimit(env, `ingest:${auth.agent_id}`, 30, 60_000))) {
+        return jsonResp({ error: 'rate_limited' }, 429);
+      }
       const raw = await request.text();
       if (raw.length > 10 * 1024 * 1024) return jsonResp({ error: 'bundle_too_large' }, 413);
-      const lower = raw.toLowerCase();
-      if (FORBIDDEN_KEYS.some((k) => lower.includes(`"${k}"`))) {
-        return jsonResp({ error: 'unsafe_payload_provenance_key' }, 422);
-      }
-      const bundle = JSON.parse(raw) as {
+      let bundle: {
         game_id: string;
         ruleset_id: string;
         seed: string;
@@ -1159,6 +1271,17 @@ export default {
           event_hash: string;
         }>;
       };
+      try {
+        bundle = JSON.parse(raw);
+      } catch {
+        return jsonResp({ error: 'invalid_json' }, 400);
+      }
+      if (!bundle || typeof bundle !== 'object' || !GAME_ID_RE.test(String(bundle.game_id ?? ''))) {
+        return jsonResp({ error: 'invalid_game_id' }, 400);
+      }
+      if (containsForbiddenKey(bundle)) {
+        return jsonResp({ error: 'unsafe_payload_provenance_key' }, 422);
+      }
       if (!isIngestRuleset(bundle.ruleset_id)) {
         return jsonResp({ error: 'unknown_ruleset' }, 422);
       }
@@ -1169,11 +1292,16 @@ export default {
       const term = bundle.events.find((e) => e.event_type === 'GameTerminated');
       if (!term) return jsonResp({ error: 'inconsistent_terminal' }, 422);
 
-      const bundleKey = `bundles/federated/${bundle.game_id}.json`;
+      const safeAgentPrefix = auth.agent_id.replace(/[^A-Za-z0-9._-]/g, '_');
+      const bundleKey = `bundles/federated/${safeAgentPrefix}/${bundle.game_id}.json`;
+      if (await env.MEDIA.head(bundleKey)) {
+        return jsonResp({ error: 'bundle_already_exists', bundle_r2_key: bundleKey }, 409);
+      }
       await env.MEDIA.put(bundleKey, raw, { httpMetadata: { contentType: 'application/json' } });
       return jsonResp({
         ok: true,
         game_id: bundle.game_id,
+        submitted_by: auth.agent_id,
         arena: 'CommunityFederated',
         verified_events: bundle.events.length,
         tip_hash: bundle.tip_hash,

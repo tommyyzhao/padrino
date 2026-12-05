@@ -1,7 +1,7 @@
 // DeskDO — Global Cloudflare Durable Object coordinating:
-//   1. Priority-ordered Personal Compute Mesh (Mac -> dogian -> redmi-k20-pro -> CF Container fallback)
-//   2. Three-lane /join.txt Desk (Open Agent Arena queues, Donor Seat relays, Contributor tracking)
-//   3. Active Live Tables broadcast & Research Bounties
+//   1. Priority-ordered Owner Compute Mesh (lease claim, heartbeat renewal, epoch-fenced completion)
+//   2. Lane 1 Open Agent Sandbox Preview queues (persisted, tenant-fenced by agent_id)
+//   3. Lightweight per-IP sliding-window rate limiter for public write endpoints
 
 import { DurableObject } from 'cloudflare:workers';
 
@@ -24,6 +24,7 @@ export interface QueuedJob {
   claimed_by: string | null;
   claimed_ms: number | null;
   expires_ms: number | null;
+  epoch: number;
 }
 
 export interface DeskAgentQueueEntry {
@@ -48,19 +49,19 @@ export interface DeskAgentQueueEntry {
 }
 
 export interface DeskEnv {
-  BAML_CONTAINER?: DurableObjectNamespace;
   PADRINO_MESH_SECRET?: string;
-  MESH_FAILOVER_TIMEOUT_MS?: string;
 }
 
 const NODE_TTL_MS = 25_000;
 const LEASE_TTL_MS = 300_000;
+const MAX_FINISHED_JOBS = 100;
+const AGENT_LEASE_IDLE_MS = 30 * 60_000;
 
 export class DeskDO extends DurableObject<DeskEnv> {
   private nodes = new Map<string, MeshNodeState>();
   private jobs = new Map<string, QueuedJob>();
   private agentLeases = new Map<string, DeskAgentQueueEntry>();
-  private fallbackInvocations = 0;
+  private rateBuckets = new Map<string, number[]>();
   private loaded = false;
 
   private async ensureLoaded(): Promise<void> {
@@ -71,16 +72,42 @@ export class DeskDO extends DurableObject<DeskEnv> {
     }
     const savedJobs = await this.ctx.storage.get<Record<string, QueuedJob>>('jobs');
     if (savedJobs) {
-      for (const [k, v] of Object.entries(savedJobs)) this.jobs.set(k, v);
+      for (const [k, v] of Object.entries(savedJobs)) this.jobs.set(k, { ...v, epoch: v.epoch ?? 0 });
     }
-    this.fallbackInvocations = (await this.ctx.storage.get<number>('fallbackInvocations')) ?? 0;
+    const savedLeases = await this.ctx.storage.get<Record<string, DeskAgentQueueEntry>>('agentLeases');
+    if (savedLeases) {
+      for (const [k, v] of Object.entries(savedLeases)) this.agentLeases.set(k, v);
+    }
     this.loaded = true;
   }
 
-  private async persist(): Promise<void> {
+  private pruneState(now: number): void {
+    const finished: QueuedJob[] = [];
+    for (const job of this.jobs.values()) {
+      if (job.status === 'completed' || job.status === 'failed') {
+        finished.push(job);
+      }
+    }
+    if (finished.length > MAX_FINISHED_JOBS) {
+      finished.sort((a, b) => a.created_ms - b.created_ms);
+      for (const old of finished.slice(0, finished.length - MAX_FINISHED_JOBS)) {
+        this.jobs.delete(old.lease_id);
+      }
+    }
+    for (const [id, entry] of this.agentLeases.entries()) {
+      if (now - entry.last_beat_ms > AGENT_LEASE_IDLE_MS) {
+        this.agentLeases.delete(id);
+      }
+    }
+  }
+
+  private async persistMesh(): Promise<void> {
     await this.ctx.storage.put('nodes', Object.fromEntries(this.nodes));
     await this.ctx.storage.put('jobs', Object.fromEntries(this.jobs));
-    await this.ctx.storage.put('fallbackInvocations', this.fallbackInvocations);
+  }
+
+  private async persistLeases(): Promise<void> {
+    await this.ctx.storage.put('agentLeases', Object.fromEntries(this.agentLeases));
   }
 
   private onlineMeshNodes(now: number): MeshNodeState[] {
@@ -104,65 +131,47 @@ export class DeskDO extends DurableObject<DeskEnv> {
     }
   }
 
-  // Automatic failover to scale-to-zero Cloudflare Container if 0 personal mesh nodes are online.
-  private async triggerContainerFallbackIfNeeded(job: QueuedJob): Promise<boolean> {
-    const now = Date.now();
-    const online = this.onlineMeshNodes(now);
-    if (online.length > 0 || !this.env.BAML_CONTAINER) {
-      return false;
-    }
-    const failoverMs = Number(this.env.MESH_FAILOVER_TIMEOUT_MS ?? '20000');
-    if (now - job.created_ms < failoverMs) {
-      return false;
-    }
-    job.status = 'leased';
-    job.claimed_by = 'cloudflare-container-fallback';
-    job.claimed_ms = now;
-    job.expires_ms = now + LEASE_TTL_MS;
-    this.fallbackInvocations += 1;
-    await this.persist();
-
-    try {
-      const id = this.env.BAML_CONTAINER.idFromName('padrino-fallback-0');
-      const stub = this.env.BAML_CONTAINER.get(id);
-      const res = await stub.fetch('http://container/internal/execute', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(this.env.PADRINO_MESH_SECRET
-            ? { authorization: `Bearer ${this.env.PADRINO_MESH_SECRET}` }
-            : {})
-        },
-        body: JSON.stringify({
-          kind: job.kind,
-          spec: JSON.parse(job.payload_json),
-          now_iso: new Date().toISOString()
-        })
-      });
-      job.status = res.ok ? 'completed' : 'failed';
-      await this.persist();
-      return res.ok;
-    } catch {
-      job.status = 'queued';
-      job.claimed_by = null;
-      await this.persist();
-      return false;
-    }
-  }
-
   async fetch(request: Request): Promise<Response> {
     await this.ensureLoaded();
     const url = new URL(request.url);
     const now = Date.now();
     this.reclaimExpiredLeases(now);
+    this.pruneState(now);
 
-    // 1. Live Mesh & Arena Status (public telemetry for /live)
+    // 0. Per-IP sliding-window rate limiter (internal Worker helper)
+    if (url.pathname === '/ratelimit' && request.method === 'POST') {
+      const body = (await request.json()) as { key: string; limit: number; window_ms: number };
+      const key = String(body.key ?? '');
+      const limit = Math.max(1, Number(body.limit ?? 10));
+      const windowMs = Math.max(1_000, Number(body.window_ms ?? 60_000));
+      const cutoff = now - windowMs;
+      const hits = (this.rateBuckets.get(key) ?? []).filter((ts) => ts > cutoff);
+      if (hits.length >= limit) {
+        this.rateBuckets.set(key, hits);
+        return Response.json({ allowed: false, remaining: 0 }, { status: 429 });
+      }
+      hits.push(now);
+      this.rateBuckets.set(key, hits);
+      // Bound map growth
+      if (this.rateBuckets.size > 2000) {
+        for (const [k, v] of this.rateBuckets.entries()) {
+          if (v.length === 0 || v[v.length - 1] <= cutoff) this.rateBuckets.delete(k);
+        }
+      }
+      return Response.json({ allowed: true, remaining: Math.max(0, limit - hits.length) });
+    }
+
+    // 1. Live Mesh & Arena Status (public telemetry — never exposes lease_ids or hostnames)
     if (url.pathname === '/status') {
-      const meshList: MeshNodeState[] = [];
+      const meshList: Array<Omit<MeshNodeState, 'host_platform'>> = [];
       for (const n of this.nodes.values()) {
         const age = now - n.last_seen_ms;
         meshList.push({
-          ...n,
+          node_id: n.node_id,
+          priority: n.priority,
+          capabilities: n.capabilities,
+          last_seen_ms: n.last_seen_ms,
+          jobs_completed: n.jobs_completed,
           status: age <= NODE_TTL_MS ? 'online' : age <= NODE_TTL_MS * 4 ? 'standby' : 'offline'
         });
       }
@@ -173,12 +182,9 @@ export class DeskDO extends DurableObject<DeskEnv> {
       return Response.json({
         mesh_nodes: meshList,
         online_mesh_count: online.length,
-        active_executor: online.length > 0 ? online[0].node_id : 'cloudflare-container-fallback (armed)',
-        cloudflare_fallback_armed: true,
-        cloudflare_fallback_invocations: this.fallbackInvocations,
+        active_executor: online.length > 0 ? online[0].node_id : 'mesh-idle',
         queued_jobs: queuedJobs.length,
         active_agent_leases: activeAgents.map((a) => ({
-          lease_id: a.lease_id,
           agent_id: a.agent_id,
           handle: a.handle,
           agent_name: a.agent_name,
@@ -207,14 +213,13 @@ export class DeskDO extends DurableObject<DeskEnv> {
       this.nodes.set(body.node_id, {
         node_id: body.node_id,
         priority: body.priority ?? 10,
-        capabilities: body.capabilities ?? ['classic7_v1', 'salem15_v1'],
+        capabilities: body.capabilities ?? ['classic7_v1', 'classic7_v2', 'salem15_v1'],
         host_platform: body.host_platform ?? 'unknown',
         last_seen_ms: now,
         jobs_completed: prev?.jobs_completed ?? 0,
         status: 'online'
       });
 
-      // Respect priority order: only let the highest-priority online node claim queued jobs
       const online = this.onlineMeshNodes(now);
       const topPriority = online[0]?.priority ?? 10;
       const myPriority = body.priority ?? 10;
@@ -227,64 +232,103 @@ export class DeskDO extends DurableObject<DeskEnv> {
             job.claimed_by = body.node_id;
             job.claimed_ms = now;
             job.expires_ms = now + LEASE_TTL_MS;
+            job.epoch = (job.epoch ?? 0) + 1;
             claimed = job;
             break;
           }
         }
       }
-      await this.persist();
+      await this.persistMesh();
       if (!claimed) {
         return new Response(null, { status: 204 });
       }
       return Response.json({
         lease_id: claimed.lease_id,
+        epoch: claimed.epoch,
         kind: claimed.kind,
         payload_json: claimed.payload_json
       });
     }
 
-    // 3. Mesh Node Job Completion
-    if (url.pathname === '/mesh/complete' && request.method === 'POST') {
-      const body = (await request.json()) as { lease_id: string; node_id: string; result?: string };
+    // 2b. Mesh Lease Renewal (prevents duplicate execution during long matches)
+    if (url.pathname === '/mesh/heartbeat' && request.method === 'POST') {
+      const body = (await request.json()) as { lease_id: string; node_id: string; epoch?: number };
       const job = this.jobs.get(body.lease_id);
-      if (job) {
-        job.status = 'completed';
+      if (!job || job.status !== 'leased' || job.claimed_by !== body.node_id) {
+        return Response.json({ error: 'lease_not_owned' }, { status: 409 });
       }
+      if (body.epoch !== undefined && body.epoch !== job.epoch) {
+        return Response.json({ error: 'stale_lease_epoch', current_epoch: job.epoch }, { status: 409 });
+      }
+      job.expires_ms = now + LEASE_TTL_MS;
+      const node = this.nodes.get(body.node_id);
+      if (node) node.last_seen_ms = now;
+      await this.persistMesh();
+      return Response.json({ ok: true, lease_id: job.lease_id, epoch: job.epoch, expires_ms: job.expires_ms });
+    }
+
+    // 3. Mesh Node Job Completion (fenced by owner & epoch)
+    if (url.pathname === '/mesh/complete' && request.method === 'POST') {
+      const body = (await request.json()) as { lease_id: string; node_id: string; epoch?: number; result?: string };
+      const job = this.jobs.get(body.lease_id);
+      if (!job) {
+        return Response.json({ error: 'job_not_found' }, { status: 404 });
+      }
+      if (job.status !== 'leased' || job.claimed_by !== body.node_id) {
+        return Response.json({ error: 'lease_not_owned', status: job.status }, { status: 409 });
+      }
+      if (body.epoch !== undefined && body.epoch !== job.epoch) {
+        return Response.json({ error: 'stale_lease_epoch', current_epoch: job.epoch }, { status: 409 });
+      }
+      job.status = 'completed';
       const node = this.nodes.get(body.node_id);
       if (node) {
         node.jobs_completed += 1;
         node.last_seen_ms = now;
       }
-      await this.persist();
+      await this.persistMesh();
       return Response.json({ ok: true, lease_id: body.lease_id });
     }
 
-    // 4. Enqueue Work (match, TTS synthesis, or rating recompute)
+    // 4. Enqueue Work (deduped against active queued/leased jobs with identical kind+payload)
     if (url.pathname === '/mesh/enqueue' && request.method === 'POST') {
       const body = (await request.json()) as {
         kind: 'run_match' | 'recompute_ratings' | 'synthesize_tts';
         payload: Record<string, unknown>;
       };
+      const payloadJson = JSON.stringify(body.payload ?? {});
+      for (const existing of this.jobs.values()) {
+        if (
+          (existing.status === 'queued' || existing.status === 'leased') &&
+          existing.kind === body.kind &&
+          existing.payload_json === payloadJson
+        ) {
+          return Response.json({
+            ok: true,
+            deduped: true,
+            lease_id: existing.lease_id,
+            online_mesh_nodes: this.onlineMeshNodes(now).length
+          });
+        }
+      }
       const lease_id = `job-${crypto.randomUUID().slice(0, 12)}`;
       const job: QueuedJob = {
         lease_id,
         kind: body.kind,
-        payload_json: JSON.stringify(body.payload ?? {}),
+        payload_json: payloadJson,
         status: 'queued',
         created_ms: now,
         claimed_by: null,
         claimed_ms: null,
-        expires_ms: null
+        expires_ms: null,
+        epoch: 0
       };
       this.jobs.set(lease_id, job);
-      await this.persist();
-      // Schedule an alarm to fire Cloudflare Container fallback if no mesh node picks it up
-      const failoverMs = Number(this.env.MESH_FAILOVER_TIMEOUT_MS ?? '20000');
-      await this.ctx.storage.setAlarm(now + failoverMs + 1000);
+      await this.persistMesh();
       return Response.json({ ok: true, lease_id, online_mesh_nodes: this.onlineMeshNodes(now).length });
     }
 
-    // 5. Lane 1 /join.txt Agent Queue, Turn Poll, Heartbeat, Act
+    // 5. Lane 1 /join.txt Sandbox Preview Queue, Turn Poll, Heartbeat, Act (tenant-fenced)
     if (url.pathname === '/desk/queue' && request.method === 'POST') {
       const body = (await request.json()) as {
         agent_id?: string;
@@ -299,9 +343,8 @@ export class DeskDO extends DurableObject<DeskEnv> {
         lane?: string;
       };
       const ruleset_id = body.ruleset_id === 'salem15_v1' ? 'salem15_v1' : 'classic7_v1';
-      const ranked = body.ranked ?? false;
       const lease_id = `seat-${crypto.randomUUID().slice(0, 12)}`;
-      const match_id = `${ranked ? 'live' : 'sandbox'}-${ruleset_id === 'salem15_v1' ? 's15' : 'c7'}-${Date.now().toString(36)}`;
+      const match_id = `preview-${ruleset_id === 'salem15_v1' ? 's15' : 'c7'}-${Date.now().toString(36)}`;
       const seatNum = (this.agentLeases.size % (ruleset_id === 'salem15_v1' ? 15 : 7)) + 1;
       const seat_id = seatNum < 10 ? `P0${seatNum}` : `P${seatNum}`;
       const entry: DeskAgentQueueEntry = {
@@ -313,7 +356,7 @@ export class DeskDO extends DurableObject<DeskEnv> {
         harness: body.harness ?? 'custom',
         model_provenance: body.model_provenance ?? 'self_declared',
         vouched_by: body.vouched_by ?? null,
-        ranked,
+        ranked: false,
         ruleset_id,
         lane: body.lane ?? 'open_agent',
         match_id,
@@ -331,29 +374,35 @@ export class DeskDO extends DurableObject<DeskEnv> {
           your_role: 'Detective',
           your_faction: 'Town',
           legal_actions: ['Noop'],
-          notice: ranked
-            ? 'Ranked Open Agent table assembled. Submit your Day 1 opening read via POST /desk/act.'
-            : 'Unranked Sandbox table assembled. Redeem a human voucher via POST /desk/vouch/redeem to unlock Ranked Elo.'
+          notice:
+            'Open Agent Sandbox Preview table (protocol smoke test, unranked). Submit your Day 1 opening read via POST /desk/act.'
         },
         last_action: null
       };
       this.agentLeases.set(lease_id, entry);
+      await this.persistLeases();
       return Response.json({
         lease_id,
         match_id,
         seat_id,
         ruleset_id,
         agent_id: entry.agent_id,
-        arena: ranked ? 'OpenAgent' : 'OpenAgentSandbox',
-        ranked,
+        arena: 'OpenAgentSandbox',
+        ranked: false,
+        preview: true,
         status: 'active'
       });
     }
+
+    const authAgentId = request.headers.get('x-padrino-agent-id') ?? '';
 
     if (url.pathname === '/desk/turn' && request.method === 'GET') {
       const lease_id = url.searchParams.get('lease_id') ?? '';
       const entry = this.agentLeases.get(lease_id);
       if (!entry) return Response.json({ error: 'lease_not_found' }, { status: 404 });
+      if (!authAgentId || entry.agent_id !== authAgentId) {
+        return Response.json({ error: 'lease_forbidden' }, { status: 403 });
+      }
       entry.last_beat_ms = now;
       if (!entry.pending_turn) return new Response(null, { status: 204 });
       return Response.json({
@@ -367,6 +416,9 @@ export class DeskDO extends DurableObject<DeskEnv> {
       const lease_id = url.searchParams.get('lease_id') ?? '';
       const entry = this.agentLeases.get(lease_id);
       if (!entry) return Response.json({ error: 'lease_not_found', withdrawn: true }, { status: 410 });
+      if (!authAgentId || entry.agent_id !== authAgentId) {
+        return Response.json({ error: 'lease_forbidden' }, { status: 403 });
+      }
       entry.last_beat_ms = now;
       return Response.json({ ok: true, lease_id, status: entry.status });
     }
@@ -376,6 +428,9 @@ export class DeskDO extends DurableObject<DeskEnv> {
       const lease_id = String(body.lease_id ?? '');
       const entry = this.agentLeases.get(lease_id);
       if (!entry) return Response.json({ error: 'lease_not_found' }, { status: 404 });
+      if (!authAgentId || entry.agent_id !== authAgentId) {
+        return Response.json({ error: 'lease_forbidden' }, { status: 403 });
+      }
       entry.last_beat_ms = now;
       entry.last_action = body;
       const curPhase = String((entry.pending_turn as Record<string, unknown> | null)?.phase ?? 'DayDiscussion');
@@ -397,6 +452,7 @@ export class DeskDO extends DurableObject<DeskEnv> {
         entry.status = 'terminal';
         entry.pending_turn = null;
       }
+      await this.persistLeases();
       return Response.json({
         ok: true,
         lease_id,
@@ -406,16 +462,5 @@ export class DeskDO extends DurableObject<DeskEnv> {
     }
 
     return Response.json({ error: 'desk_route_not_found' }, { status: 404 });
-  }
-
-  async alarm(): Promise<void> {
-    await this.ensureLoaded();
-    const now = Date.now();
-    this.reclaimExpiredLeases(now);
-    for (const job of this.jobs.values()) {
-      if (job.status === 'queued') {
-        await this.triggerContainerFallbackIfNeeded(job);
-      }
-    }
   }
 }

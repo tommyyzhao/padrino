@@ -1,26 +1,28 @@
-// Minimal Turso (libSQL) HTTP /v2/pipeline client for Cloudflare Workers.
-// Zero ORM, zero heavy SDKs, single-round-trip parameterized queries.
+// Zero-dependency Turso Hrana HTTP /v2/pipeline client for Cloudflare Workers.
 
 export interface TursoEnv {
   TURSO_DATABASE_URL?: string;
   TURSO_AUTH_TOKEN?: string;
 }
 
-export type SqlParam = string | number | null;
+type SqlParam = string | number | boolean | null | undefined;
 
 interface HranaCell {
-  type: string;
-  value?: string | number | null;
+  type: 'null' | 'integer' | 'float' | 'text' | 'blob';
+  value?: string | number;
 }
 
 interface HranaResult {
-  cols: { name: string }[];
+  cols: Array<{ name: string }>;
   rows: HranaCell[][];
+  affected_row_count?: number;
 }
 
 function encodeArg(v: SqlParam): Record<string, unknown> {
-  if (v === null) return { type: 'null' };
+  if (v === null || v === undefined) return { type: 'null' };
+  if (typeof v === 'boolean') return { type: 'integer', value: v ? '1' : '0' };
   if (typeof v === 'number') {
+    if (!Number.isFinite(v)) return { type: 'float', value: 0 };
     return Number.isInteger(v)
       ? { type: 'integer', value: String(v) }
       : { type: 'float', value: v };
@@ -35,13 +37,13 @@ function decodeCell(cell: HranaCell): string | number | null {
   return String(cell.value);
 }
 
-export async function tursoQuery<T = Record<string, unknown>>(
+async function tursoPipelineSingle(
   env: TursoEnv,
   sql: string,
   args: SqlParam[] = []
-): Promise<T[]> {
+): Promise<HranaResult | null> {
   if (!env.TURSO_DATABASE_URL || !env.TURSO_AUTH_TOKEN) {
-    return [];
+    throw new Error('Turso credentials not configured');
   }
   const baseUrl = env.TURSO_DATABASE_URL.replace(/^libsql:\/\//, 'https://').replace(/\/$/, '');
   const resp = await fetch(`${baseUrl}/v2/pipeline`, {
@@ -68,7 +70,15 @@ export async function tursoQuery<T = Record<string, unknown>>(
   if (!first || first.type === 'error') {
     throw new Error(`Turso SQL error: ${first?.error?.message ?? 'unknown'}`);
   }
-  const res = first.response?.result;
+  return first.response?.result ?? null;
+}
+
+export async function tursoQuery<T = Record<string, unknown>>(
+  env: TursoEnv,
+  sql: string,
+  args: SqlParam[] = []
+): Promise<T[]> {
+  const res = await tursoPipelineSingle(env, sql, args);
   if (!res) return [];
   return res.rows.map((row) => {
     const obj: Record<string, unknown> = {};
@@ -79,6 +89,11 @@ export async function tursoQuery<T = Record<string, unknown>>(
   });
 }
 
-export async function tursoExec(env: TursoEnv, sql: string, args: SqlParam[] = []): Promise<void> {
-  await tursoQuery(env, sql, args);
+export async function tursoExec(
+  env: TursoEnv,
+  sql: string,
+  args: SqlParam[] = []
+): Promise<{ affected_row_count: number }> {
+  const res = await tursoPipelineSingle(env, sql, args);
+  return { affected_row_count: Number(res?.affected_row_count ?? 0) };
 }

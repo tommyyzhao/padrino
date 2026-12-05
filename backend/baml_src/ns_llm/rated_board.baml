@@ -33,6 +33,8 @@ class RatedRow {
     draws: int,
     calls: int,
     failed_calls: int,
+    fallback_calls: int?,
+    void_games: int?,
     avg_input_tokens: float,
     avg_output_tokens: float,
     est_cost_usd: float?,
@@ -179,6 +181,8 @@ class RatedBoard {
     games_in_progress: int,
     bar_method: string,
     prior_sd_elo: float,
+    solver_converged: bool?,
+    solver_iterations: int?,
     void_games: VoidGame[],
     rows: RatedRow[],
     computed_at: string,
@@ -261,12 +265,42 @@ function build_rated_board(sets: RatedSet[], computed_at: string, seed: string) 
         }
     }
     let token_stats = per_model_token_stats(sets);
-    let rows: RatedRow[] = if (complete.length() == 0) {
+    let fallback_by_model: map<string, int> = {};
+    for (let g in complete) {
+        for (let c in g.calls) {
+            if (c.fallback) {
+                let slug = g.cast.get(c.seat_id) ?? c.requested_model;
+                if (slug.length() > 0) {
+                    fallback_by_model.set(slug, (fallback_by_model.get(slug) ?? 0) + 1);
+                }
+            }
+        }
+    }
+    let void_by_model: map<string, int> = {};
+    for (let s in sets) {
+        for (let g in s.games) {
+            if (is_void(g)) {
+                for (let sid in g.cast.keys()) {
+                    let slug = g.cast.get(sid) ?? "";
+                    if (slug.length() > 0) {
+                        void_by_model.set(slug, (void_by_model.get(slug) ?? 0) + 1);
+                    }
+                }
+            }
+        }
+    }
+    let rated_games = complete.map((g) -> { rated_game(g) });
+    let solver_fit = if (rated_games.length() == 0) {
+        null
+    } else {
+        root.ratings.fit_town_mafia(rated_games, prior_elo = {})
+    };
+    let rows: RatedRow[] = if (rated_games.length() == 0) {
         []
     } else {
         root.ratings
             .town_mafia_leaderboard(
-                complete.map((g) -> { rated_game(g) }),
+                rated_games,
                 {},
                 seed,
                 call_counts = reliability(complete.flat_map((g) -> { g.calls })),
@@ -289,6 +323,8 @@ function build_rated_board(sets: RatedSet[], computed_at: string, seed: string) 
                     draws: r.draws,
                     calls: r.calls,
                     failed_calls: r.failed_calls,
+                    fallback_calls: fallback_by_model.get(r.model) ?? 0,
+                    void_games: void_by_model.get(r.model) ?? 0,
                     avg_input_tokens: ts?.avg_input_tokens ?? 0.0,
                     avg_output_tokens: ts?.avg_output_tokens ?? 0.0,
                     est_cost_usd: ts?.est_cost_usd,
@@ -311,6 +347,8 @@ function build_rated_board(sets: RatedSet[], computed_at: string, seed: string) 
             "formula"
         },
         prior_sd_elo: root.ratings.PRIOR_SD_ELO,
+        solver_converged: solver_fit?.converged,
+        solver_iterations: solver_fit?.iterations,
         void_games: sets
             .flat_map((s) -> { s.games.filter((g) -> { is_void(g) }) })
             .sort_by_key((g) -> { g.game_id })

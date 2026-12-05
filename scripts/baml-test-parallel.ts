@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
 /**
- * Runs every BAML test across parallel OS processes (`baml test -i ...`)
- * so CPU-bound BAML VM tests saturate all available cores.
+ * Runs every BAML test across parallel OS processes (`baml test -i ... --output-format jsonl`)
+ * so CPU-bound BAML VM tests saturate all available cores without oversubscription.
  *
- * Dynamically discovers every test via `baml test --list`, guaranteeing 100%
- * partition coverage with zero missed or duplicate tests.
+ * Dynamically discovers every test via `baml test --list --output-format json -q`, guaranteeing
+ * 100% partition coverage with zero missed or duplicate tests, and cleans up children on SIGINT/SIGTERM.
  */
 import { availableParallelism } from 'node:os';
 import { resolve } from 'node:path';
@@ -12,16 +12,32 @@ import { resolve } from 'node:path';
 const backendDir = resolve(import.meta.dir, '..', 'backend');
 const t0 = performance.now();
 
+const activeProcs = new Set<ReturnType<typeof Bun.spawn>>();
+function killChildren(signal: NodeJS.Signals): void {
+  for (const proc of activeProcs) {
+    try {
+      proc.kill(signal);
+    } catch {
+      // already exited
+    }
+  }
+  process.exit(130);
+}
+process.on('SIGINT', () => killChildren('SIGTERM'));
+process.on('SIGTERM', () => killChildren('SIGTERM'));
+
 const listProc = Bun.spawn(['baml', 'test', '--list', '--output-format', 'json', '-q'], {
   cwd: backendDir,
   stdout: 'pipe',
   stderr: 'pipe'
 });
+activeProcs.add(listProc);
 const [listOut, listErr, listCode] = await Promise.all([
   new Response(listProc.stdout).text(),
   new Response(listProc.stderr).text(),
   listProc.exited
 ]);
+activeProcs.delete(listProc);
 
 if (listCode !== 0) {
   console.error(listErr || listOut);
@@ -49,7 +65,7 @@ function weightOf(id: string): number {
 
 const maxWorkers = Math.max(
   1,
-  Math.min(Number(process.env.BAML_TEST_WORKERS) || availableParallelism(), 8, tests.length)
+  Math.min(Number(process.env.BAML_TEST_WORKERS) || availableParallelism(), 12, tests.length)
 );
 
 const bins: Array<{ weight: number; ids: string[] }> = Array.from({ length: maxWorkers }, () => ({
@@ -71,9 +87,16 @@ if (assignedCount !== tests.length) {
   process.exit(1);
 }
 
+interface JsonlSummary {
+  outcome?: string;
+  passed?: number;
+  failed?: number;
+  total?: number;
+}
+
 const results = await Promise.all(
   activeBins.map(async (bin, idx) => {
-    const args = ['baml', 'test'];
+    const args = ['baml', 'test', '--output-format', 'jsonl', '--max-concurrency', '1', '-q'];
     for (const id of bin.ids) {
       args.push('-i', id);
     }
@@ -82,14 +105,30 @@ const results = await Promise.all(
       stdout: 'pipe',
       stderr: 'pipe'
     });
+    activeProcs.add(proc);
     const [stdout, stderr, code] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
       proc.exited
     ]);
-    const passed = (stdout.match(/^PASS /gm) ?? []).length;
-    const failed = (stdout.match(/^FAIL /gm) ?? []).length;
-    return { idx, expected: bin.ids.length, passed, failed, code, stdout, stderr };
+    activeProcs.delete(proc);
+
+    let summary: JsonlSummary | null = null;
+    const failures: string[] = [];
+    for (const line of stdout.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('{')) continue;
+      try {
+        const obj = JSON.parse(trimmed) as { id?: string; status?: string; summary?: JsonlSummary };
+        if (obj.summary) summary = obj.summary;
+        else if (obj.status && obj.status !== 'pass') failures.push(trimmed);
+      } catch {
+        // ignore non-JSON log lines
+      }
+    }
+    const passed = summary?.passed ?? 0;
+    const failed = summary?.failed ?? 0;
+    return { idx, expected: bin.ids.length, passed, failed, code, failures, stdout, stderr };
   })
 );
 
@@ -105,7 +144,8 @@ for (const r of results) {
     console.error(
       `\n--- BAML test worker ${r.idx} FAILED (rc=${r.code}, pass=${r.passed}/${r.expected}, fail=${r.failed}) ---`
     );
-    if (r.stdout.trim()) console.error(r.stdout.trim());
+    if (r.failures.length > 0) console.error(r.failures.join('\n'));
+    else if (r.stdout.trim()) console.error(r.stdout.trim());
     if (r.stderr.trim()) console.error(r.stderr.trim());
   }
 }

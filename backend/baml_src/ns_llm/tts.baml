@@ -400,10 +400,14 @@ function synthesize_beat_tts(
         _ => "{}",
     };
 
-    let url = `https://generativelanguage.googleapis.com/v1beta/models/${tts_model}:generateContent?key=${api_key}`;
+    let url =
+        `https://generativelanguage.googleapis.com/v1beta/models/${tts_model}:generateContent`;
     let req = baml.http.Request.from_url(url)
         .set_method("POST")
-        .set_headers({ "content-type": "application/json" })
+        .set_headers({
+            "content-type": "application/json",
+            "x-goog-api-key": api_key,
+        })
         .set_body(body)
         .set_timeout(baml.time.Duration.from_seconds(45));
 

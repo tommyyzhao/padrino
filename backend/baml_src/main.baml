@@ -2,7 +2,7 @@
 // Pack into a standalone native binary via:
 //   baml pack -f serve -f worker -f run_match -f init_db -f recompute_ratings -f ci_verify -o padrino
 
-function serve(bind: string = "0.0.0.0:8080") -> void throws baml.errors.Io {
+function serve(bind: string = "127.0.0.1:8080") -> void throws baml.errors.Io {
     root.server.serve_http(bind_addr = bind);
 }
 
@@ -36,8 +36,8 @@ function init_db() -> string
     `turso_schema_ready:${applied}_statements`
 }
 
-function recompute_ratings(now_iso: string = "2026-11-28T00:00:00Z") -> string throws never {
-    root.server.recompute_all_arena_ratings(now_iso)
+function recompute_ratings(now_iso: string = "") -> string throws never {
+    root.server.recompute_all_arena_ratings(root.server.resolve_now_iso(now_iso))
 }
 
 function run_match(
@@ -50,7 +50,7 @@ function run_match(
     mesh_node_id: string = "mac-local",
     synthesize_tts: bool = false,
     max_tts_clips: int = 16,
-    now_iso: string = "2026-11-28T00:00:00Z",
+    now_iso: string = "",
 ) -> string
     throws root.core.UnknownRulesetError
         | baml.errors.InvalidArgument
@@ -91,7 +91,7 @@ function run_match(
         max_tts_clips: max_tts_clips,
     };
 
-    let done = root.llm.run_live_match(mspec, media, now_iso);
+    let done = root.llm.run_live_match(mspec, media, root.server.resolve_now_iso(now_iso));
     let turso = root.storage.TursoClient.from_env() catch_all (_) {
         _ => null,
     };

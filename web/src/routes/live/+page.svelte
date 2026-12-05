@@ -57,12 +57,10 @@
       </div>
 
       <div class="editorial-card p-5">
-        <div class="font-mono-tabular text-[11px] uppercase text-[var(--ink-muted)]">Cloudflare Container Failover</div>
-        <div class="mt-2 font-mono-tabular text-xl font-bold">
-          {live.desk.cloudflare_fallback_armed ? 'ARMED (Scale-to-Zero)' : 'DISABLED'}
-        </div>
+        <div class="font-mono-tabular text-[11px] uppercase text-[var(--ink-muted)]">Compute Policy</div>
+        <div class="mt-2 font-mono-tabular text-xl font-bold">Owner Mesh Only</div>
         <div class="mt-1 font-mono-tabular text-xs text-[var(--ink-muted)]">
-          Failover invocations: {live.desk.cloudflare_fallback_invocations} · $0 while mesh online
+          Queued jobs wait for verified owner nodes · zero cloud API keys
         </div>
       </div>
 
@@ -77,10 +75,10 @@
 
     <!-- Registered Personal Mesh Nodes -->
     <section class="editorial-card p-6">
-      <h2 class="mb-4 font-serif-display text-2xl">Personal Mesh Workers (Priority Failover Ring)</h2>
+      <h2 class="mb-4 font-serif-display text-2xl">Personal Mesh Workers (Priority Ring)</h2>
       {#if live.desk.mesh_nodes.length === 0}
         <p class="font-mono-tabular text-xs text-[var(--ink-muted)]">
-          No mesh heartbeats received since last DeskDO restart — Cloudflare Container fallback is armed.
+          No mesh heartbeats received since last DeskDO restart — jobs will queue until a mesh node connects.
         </p>
       {:else}
         <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -95,7 +93,7 @@
                 </span>
               </div>
               <div class="mt-2 text-[var(--ink-muted)]">
-                Priority #{node.priority} · {node.host_platform} · {node.jobs_completed} jobs done
+                Priority #{node.priority} · {node.jobs_completed} jobs done
               </div>
             </div>
           {/each}

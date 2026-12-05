@@ -10,13 +10,18 @@ function sha256_hex(text: string) -> string throws never {
 }
 
 function escape_json_str(s: string) -> string throws never {
-    let out = s
-        .replace_all("\\", "\\\\")
-        .replace_all("\"", "\\\"")
-        .replace_all("\n", "\\n")
-        .replace_all("\r", "\\r")
-        .replace_all("\t", "\\t");
-    `"${out}"`
+    // Use RFC 8259 JSON string escaping (matching JS JSON.stringify on all C0 control chars).
+    baml.json.stringify(s) catch_all (_) {
+        _ => {
+            let out = s
+                .replace_all("\\", "\\\\")
+                .replace_all("\"", "\\\"")
+                .replace_all("\n", "\\n")
+                .replace_all("\r", "\\r")
+                .replace_all("\t", "\\t");
+            `"${out}"`
+        },
+    }
 }
 
 function canonical_string_map(m: map<string, string>) -> string throws never {

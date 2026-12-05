@@ -1,13 +1,10 @@
 # CLAUDE.md
 
-This file mirrors `AGENTS.md` for Claude-family agents (Claude Code, Anthropic SDK).
+This file mirrors [AGENTS.md](./AGENTS.md) for Claude-family agents.
 
-See [AGENTS.md](./AGENTS.md) for the canonical project conventions, quality gates, hard rules, and post-story checklist. Everything that applies to agents in general applies to Claude.
+See [AGENTS.md](./AGENTS.md) for the canonical Padrino v2 architecture (pure BAML 0.26.x backend, Bun workspace for SvelteKit 5 + Cloudflare Edge Worker, Turso + R2), hard rules, and quality gates.
 
-Claude-specific notes:
-
-- Do NOT use Python's `random` module or `datetime.utcnow()` anywhere under `src/padrino/core/` — see AGENTS.md "Hard rule 1".
-- When implementing a Ralph story, work the test-first loop: write the failing test → implement → green → refactor → commit.
-- Prefer `Edit` over `Write` when modifying existing files.
-- Never create documentation files (`*.md`) unless the story explicitly calls for it.
-- When unsure whether a change belongs in `core/` (pure) or `runner/` / `llm/` / `db/` (impure), default to **pure core** and inject the impure dependency via constructor.
+Quick reminders:
+- Keep `backend/baml_src/ns_core/` 100% pure (zero network, zero DB, zero wall-clock reads, zero non-seeded RNG).
+- Use `bun` (`bun install --frozen-lockfile`, `bun run ...`, `bun test`) everywhere — no `npm`, `pnpm`, `npx`, or `vitest`.
+- Ship committed `main` via `bash scripts/ship.sh`.

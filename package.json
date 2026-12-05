@@ -12,6 +12,6 @@
     "test:baml": "bun scripts/baml-test-parallel.ts",
     "build": "bun run --cwd web build",
     "dry-run": "bun run --cwd edge dry-run",
-    "ship": "sh scripts/ship.sh"
+    "ship": "bash scripts/ship.sh"
   }
 }

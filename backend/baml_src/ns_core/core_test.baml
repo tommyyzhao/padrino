@@ -537,6 +537,36 @@ testset "CoreEngine" {
         assert.is_true(!vig.alive)
     }
 
+    test "cross-language canonical JSON matches JS JSON.stringify on C0 control chars" {
+        let nasty = baml.json.decode<string>(
+            `"Bell\\u0007 BS\\b FF\\f ESC\\u001b \\\"quote\\\" \\\\slash"`,
+        );
+        let canon = canonical_event_json(
+            1,
+            1,
+            PhaseKind.DayDiscussion,
+            "PublicMessageSubmitted",
+            EventVisibility.Public,
+            "P01",
+            null,
+            { "text": nasty },
+        );
+        let h = sha256_hex(`${GENESIS_HASH}${canon}`);
+        assert.equal(
+            h,
+            "991d8db78cd99807dabae8291adb74e3615688afe076f5ab8de7deb98991f68a",
+        )
+    }
+
+    test "identity-blind payload guard inspects JSON keys only, allowing meta words in speech values" {
+        let speech_with_meta = baml.json.stringify({
+            "public_message": `My "rating" from this "provider" is high and my "elo" is 2000.`,
+        });
+        assert.is_true(assert_payload_identity_safe(speech_with_meta));
+        let leaked_key = baml.json.stringify({ "nested": { "provider": "openai" } });
+        assert.is_true(!assert_payload_identity_safe(leaked_key))
+    }
+
     test "1000-game seeded fuzz (Classic 7 shard 1/4: 0..124)" {
         assert_fuzz_shard(CLASSIC7_ID, "fuzz-c7", "c7-seed", 0, 125)
     }

@@ -114,11 +114,8 @@ export interface LiveStatusResponse {
     mesh_nodes: MeshNode[];
     online_mesh_count: number;
     active_executor: string;
-    cloudflare_fallback_armed: boolean;
-    cloudflare_fallback_invocations: number;
     queued_jobs: number;
     active_agent_leases: Array<{
-      lease_id: string;
       handle: string;
       agent_id?: string;
       agent_name: string;

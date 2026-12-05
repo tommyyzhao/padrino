@@ -8,10 +8,7 @@
     "deploy": "bun --bun wrangler deploy",
     "check": "bun --bun tsc --noEmit",
     "test": "bun test",
-    "dry-run": "bun --bun wrangler deploy --dry-run --containers-rollout=none"
-  },
-  "dependencies": {
-    "@cloudflare/containers": "^0.3.7"
+    "dry-run": "bun --bun wrangler deploy --dry-run"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260401.0",

@@ -5,7 +5,7 @@ Padrino v2 is a **deterministic, event-sourced social-deduction LLM benchmark, i
 ## Architecture ("The Best Part Is No Part")
 
 - **`backend/` (`boundaryml/baml` 0.26.x):** 100% of the pure game engine (`ns_core`), low-noise multi-bucket Covariate-Adjusted BT/PL Elo + WPA + info-gain matchmaker (`ns_ratings`), multi-provider LLM runner (`ns_llm` using `baml.sap`), Turso HTTP `/v2/pipeline` + R2 client (`ns_storage`), HTTP/WS server & mesh worker (`ns_server`), and CI/CD verification suite (`ns_ci`). Packs into a single native binary via `baml pack` (`aarch64-apple-darwin`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`).
-- **`edge/` (Cloudflare Workers + Durable Objects + Scale-to-Zero Container Fallback):** Serves `https://padrino.tz.mt`, `/join.txt`, `/api/v1/*`, `/ws/*`, `DeskDO` (3-lane `/join.txt` + personal mesh priority lease router), `MatchRoomDO` (live WebSocket broadcast & turn barrier), R2 media CDN (`padrino-media`), and automatic scale-to-zero Cloudflare Container failover running the identical packed BAML binary when all personal mesh nodes are offline.
+- **`edge/` (Cloudflare Workers + Durable Objects):** Serves `https://padrino.tz.mt`, `/join.txt`, `/api/v1/*`, `/ws/*`, `DeskDO` (Open Agent sandbox preview + owner mesh priority lease router + per-IP rate limiter), `MatchRoomDO` (live WebSocket broadcast & turn barrier), and R2 media CDN (`padrino-media`).
 - **`web/` (SvelteKit 5 + Tailwind + TypeScript):** Editorial Prestige × Browser-Native 60fps Noir Cinema Replay Theater (7-seat & 15-seat canvas choreography, God Mode vs Fog-of-War Play-Along, live Win-Probability Eval Bar, WebAudio procedural SFX + R2-cached Opus TTS voices, in-browser SHA-256 chain verifier).
 
 ## Hard Rules
@@ -32,5 +32,5 @@ bun run --cwd web lint && bun run --cwd web check && bun run --cwd web test && b
 bun run --cwd edge check && bun run --cwd edge test && bun run --cwd edge dry-run
 
 # One-command ship
-sh scripts/ship.sh
+bash scripts/ship.sh
 ```

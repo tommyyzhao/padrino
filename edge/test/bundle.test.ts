@@ -61,4 +61,17 @@ describe('bundle ingest', () => {
     events[3] = { ...events[3], data: { ...events[3].data, text: 'yes' } };
     assert.equal((await verifyEventChain(events, tip)).reason, 'event_hash_mismatch');
   });
+
+  it('matches the BAML golden SHA-256 vector on C0 control chars', async () => {
+    const { events, tip } = await chain([
+      ev(
+        'PublicMessageSubmitted',
+        'DayDiscussion',
+        { text: 'Bell\u0007 BS\b FF\f ESC\u001b "quote" \\slash' },
+        { actor_seat: 'P01' }
+      )
+    ]);
+    assert.equal(tip, '991d8db78cd99807dabae8291adb74e3615688afe076f5ab8de7deb98991f68a');
+    assert.equal((await verifyEventChain(events, tip)).valid, true);
+  });
 });

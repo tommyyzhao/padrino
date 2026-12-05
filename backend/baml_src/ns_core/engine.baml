@@ -1223,9 +1223,51 @@ function build_observation(state: GameState, seat_id: string, memory: string = "
 }
 
 // Fail-closed payload guard ensuring no provenance/identity keys leak into observations or event bundles.
+// Checks JSON object keys only (never speech/will string values, so players quoting "rating" or
+// "provider" in dialogue never trigger false-positive rejections).
+function json_has_forbidden_key(node: json, depth: int) -> bool throws never {
+    if (depth > 16) {
+        return false;
+    }
+    let obj = baml.json.to<map<string, json>>(node) catch_all (_) {
+        _ => null,
+    };
+    if (obj != null) {
+        for (let k in obj.keys()) {
+            let lk = k.to_lower_case();
+            if (FORBIDDEN_OBSERVATION_KEYS.includes(lk)) {
+                return true;
+            }
+            let child = obj.get(k);
+            if (child != null && json_has_forbidden_key(child, depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    let arr = baml.json.to<json[]>(node) catch_all (_) {
+        _ => null,
+    };
+    if (arr != null) {
+        for (let item in arr) {
+            if (json_has_forbidden_key(item, depth + 1)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 function assert_payload_identity_safe(json_text: string) -> bool throws never {
+    let parsed = baml.json.parse(json_text) catch_all (_) {
+        _ => null,
+    };
+    if (parsed != null) {
+        return !json_has_forbidden_key(parsed, 0);
+    }
+    // Non-JSON fallback: fail closed on key-shaped tokens (`"key":`).
     let lower = json_text.to_lower_case();
-    !FORBIDDEN_OBSERVATION_KEYS.some((k) -> { lower.includes(`"${k}"`) })
+    !FORBIDDEN_OBSERVATION_KEYS.some((k) -> { lower.includes(`"${k}":`) })
 }
 
 // === NOIR THEATER TIMELINE PROJECTION (pure function of GameState -> browser-ready beats) ===

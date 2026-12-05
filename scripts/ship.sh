@@ -1,25 +1,24 @@
 #!/usr/bin/env bash
 # One command from a committed HEAD to confirmed live on https://padrino.tz.mt:
-#   sh scripts/ship.sh                  # fast web + worker deploy (skips container rebuild)
-#   sh scripts/ship.sh --with-container # also rebuilds & rolls out the BAML container image
+#   bash scripts/ship.sh
 #
-# Built for minimum wall-clock latency on Bun + BAML:
-# - Refuses a dirty tree so what ships is exact HEAD.
+# Built for minimum wall-clock latency + strict release safety on Bun + BAML:
+# - Refuses a dirty tree so what ships is exact committed HEAD.
 # - Runs every verification gate AND the web production build in parallel across all cores.
-# - Overlaps `git push` with direct `bun --bun wrangler deploy` (zero npm/npx overhead).
-# - Confirms live edge stability with a Bun HTTP/2 keep-alive verifier (6 consecutive SHA-256
-#   matches ~350ms apart, plus parallel API 200) to outlast Cloudflare edge flip-back.
+# - Pushes to origin/HEAD BEFORE touching production (prod never runs unpushed commits).
+# - Stamps BUILD_SHA into the Worker via `bun --bun wrangler deploy --var BUILD_SHA:<sha>`.
+# - Confirms live edge stability with a Bun HTTP/2 keep-alive verifier checking BOTH
+#   `index.html` SHA-256 AND `/healthz` `build_sha` for 6 consecutive polls (~350ms apart),
+#   plus a non-empty `/api/v1/leaderboard` 200 check (catching Worker-only drift & missing Turso).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.bun/bin:$HOME/.baml/bin:$PATH"
 
-ROLLOUT="none"
 for arg in "$@"; do
   case "$arg" in
-    --with-container) ROLLOUT="gradual" ;;
     --help|-h)
-      echo "Usage: sh scripts/ship.sh [--with-container]"
+      echo "Usage: bash scripts/ship.sh"
       exit 0
       ;;
     *)
@@ -34,6 +33,7 @@ done
   exit 1
 }
 
+HEAD_SHA=$(git rev-parse --short HEAD)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 t0=$(date +%s)
@@ -91,57 +91,59 @@ echo "ship: gates + web build passed in parallel (${t_gates}s)"
 
 want=$(shasum -a 256 < web/build/index.html | cut -c1-64)
 
-# 2. Overlap git push with direct Bun-hosted wrangler deploy
+# 2. Push to origin BEFORE touching production, then deploy Worker + static assets
 t_deploy_start=$(date +%s)
-git push -q origin HEAD >"$tmp/push.log" 2>&1 &
-pid_push=$!
+git push -q origin HEAD >"$tmp/push.log" 2>&1 || {
+  cat "$tmp/push.log" >&2
+  echo "ship: aborted — git push failed before deploy" >&2
+  exit 1
+}
 
 (
   cd edge
-  bun --bun wrangler deploy --containers-rollout="$ROLLOUT"
+  bun --bun wrangler deploy --var "BUILD_SHA:${HEAD_SHA}"
 ) >"$tmp/deploy.log" 2>&1 || { cat "$tmp/deploy.log" >&2; exit 1; }
 
-wait "$pid_push" || {
-  cat "$tmp/push.log" >&2
-  echo "ship: deployed, but git push failed" >&2
-  exit 1
-}
 t_deploy=$(($(date +%s) - t_deploy_start))
-echo "ship: pushed & deployed (rollout=${ROLLOUT}, ${t_deploy}s)"
+echo "ship: pushed & deployed (${HEAD_SHA}, ${t_deploy}s)"
 
-# 3. Flip-back-proof go-live confirmation (6 consecutive SHA-256 matches, 350ms apart) + API 200
+# 3. Flip-back-proof go-live confirmation (6 consecutive SHA-256 + build_sha matches, 350ms apart) + live Turso API check
 t_live_start=$(date +%s)
 bun -e '
-const want = process.argv[1];
+const [wantHtml, wantSha] = process.argv.slice(1);
 const nonce = `${Date.now()}-${process.pid}`;
 const apiCheck = fetch("https://padrino.tz.mt/api/v1/leaderboard?bucket=rated:classic7_v2", {
   headers: { "Cache-Control": "no-cache" }
-}).then((r) => r.status);
+}).then(async (r) => ({ status: r.status, body: r.ok ? await r.json() : null }));
 
 let ok = 0;
 for (let i = 1; i <= 150 && ok < 6; i++) {
   try {
-    const res = await fetch(`https://padrino.tz.mt/?ship=${nonce}-${i}`, {
-      headers: { "Cache-Control": "no-cache" }
-    });
-    const buf = new Uint8Array(await res.arrayBuffer());
-    const got = new Bun.CryptoHasher("sha256").update(buf).digest("hex");
-    ok = got === want ? ok + 1 : 0;
+    const [htmlRes, healthRes] = await Promise.all([
+      fetch(`https://padrino.tz.mt/?ship=${nonce}-${i}`, { headers: { "Cache-Control": "no-cache" } }),
+      fetch(`https://padrino.tz.mt/healthz?ship=${nonce}-${i}`, { headers: { "Cache-Control": "no-cache" } })
+    ]);
+    const buf = new Uint8Array(await htmlRes.arrayBuffer());
+    const gotHtml = new Bun.CryptoHasher("sha256").update(buf).digest("hex");
+    const health = (await healthRes.json()) as { build_sha?: string };
+    const matched = gotHtml === wantHtml && health.build_sha === wantSha;
+    ok = matched ? ok + 1 : 0;
   } catch {
     ok = 0;
   }
   if (ok < 6) await Bun.sleep(350);
 }
 if (ok < 6) {
-  console.error("ship: live site still not serving built index.html after timeout");
+  console.error(`ship: live site did not confirm index.html + build_sha=${wantSha} after timeout`);
   process.exit(1);
 }
-const apiStatus = await apiCheck;
-if (apiStatus !== 200) {
-  console.error(`ship: /api/v1/leaderboard returned HTTP ${apiStatus}`);
+const api = await apiCheck;
+const buckets = (api.body as { buckets?: unknown[] } | null)?.buckets ?? [];
+if (api.status !== 200 || buckets.length === 0) {
+  console.error(`ship: /api/v1/leaderboard check failed (status=${api.status}, buckets=${buckets.length})`);
   process.exit(1);
 }
-' "$want"
+' "$want" "$HEAD_SHA"
 t_live=$(($(date +%s) - t_live_start))
 t_total=$(($(date +%s) - t0))
-echo "ship: live at https://padrino.tz.mt ($(git rev-parse --short HEAD) · gates=${t_gates}s deploy=${t_deploy}s live=${t_live}s total=${t_total}s)"
+echo "ship: live at https://padrino.tz.mt (${HEAD_SHA} · gates=${t_gates}s deploy=${t_deploy}s live=${t_live}s total=${t_total}s)"
