@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'bun:test';
 import {
+  classifyNightActionKind,
   deriveSnapshotAtBeat,
   formatBeatCaption,
   humanizeSeatMentions,
+  isNightActionBeat,
   seatRing,
   SPOKEN_KINDS,
   splitIntoTexts
@@ -178,5 +180,67 @@ describe('In-Browser SHA-256 Event Chain Verifier', () => {
     );
     // Out-of-cast codes and lowercase non-padded tokens stay untouched.
     expect(humanizeSeatMentions('Ignore P99 and p1.', castBy)).toBe('Ignore P99 and p1.');
+  });
+
+  it('stages Town night actions, intel results, and legacy Doctor night diaries in Roles mode', () => {
+    const doc: CastMember = {
+      seat_id: 'P07', display_name: 'Arthur', model_slug: 'm', model_label: 'M', lab: 'l',
+      role: 'Doctor', faction: 'Town', archetype: 'Support', voice_id: 'V'
+    };
+    const sheriff: CastMember = {
+      seat_id: 'P06', display_name: 'Edmund', model_slug: 'm', model_label: 'M', lab: 'l',
+      role: 'Sheriff', faction: 'Town', archetype: 'Logic', voice_id: 'V'
+    };
+    const mafia: CastMember = {
+      seat_id: 'P05', display_name: 'Quentin', model_slug: 'm', model_label: 'M', lab: 'l',
+      role: 'MafiaGoon', faction: 'Mafia', archetype: 'Deception', voice_id: 'V'
+    };
+    const castBy: Record<string, CastMember> = { P07: doc, P06: sheriff, P05: mafia };
+    const mkBeat = (over: Partial<TheaterBeat>): TheaterBeat => ({
+      id: 'b', sequence: 1, day: 1, phase: 'NightActions', kind: 'night_action', visibility: 'Private',
+      actor_seat: 'P07', target_seat: 'P06', text: 'Protect', meta: {}, duration_ms: 1600, t_start_ms: 0,
+      drama_score: 0.25, town_win_prob: 0.5, mafia_win_prob: 0.5, neutral_win_prob: 0, ...over
+    });
+
+    // Structured night_action (v2 future games)
+    const protect = mkBeat({ id: 'b-prot', actor_seat: 'P07', target_seat: 'P06', meta: { action: 'Protect', role: 'Doctor' } });
+    const inv = mkBeat({
+      id: 'b-inv', kind: 'intel', actor_seat: 'P06', target_seat: 'P05',
+      text: 'Investigation of Quentin (P05): SUSPICIOUS (MAFIA/SK).', meta: { kind: 'SHERIFF_RESULT' }
+    });
+    const tl: TheaterTimeline = {
+      game_id: 'g-night', ruleset_id: 'classic7_v2', seed: 's', arena: 'RawModel', tip_hash: 'h',
+      total_duration_ms: 3500, winner_faction: 'TOWN', reason: 'All Mafia eliminated',
+      cast: [doc, sheriff, mafia], beats: [protect, inv]
+    };
+
+    expect(isNightActionBeat(protect, tl.beats, castBy)).toBe(true);
+    expect(isNightActionBeat(inv, tl.beats, castBy)).toBe(true);
+    expect(classifyNightActionKind(protect)).toBe('protect');
+    expect(classifyNightActionKind(inv)).toBe('investigate');
+    expect(deriveSnapshotAtBeat(tl, 0).activeNightAction).toEqual({ from: 'P07', to: 'P06', kind: 'protect' });
+    expect(deriveSnapshotAtBeat(tl, 1).activeNightAction).toEqual({ from: 'P06', to: 'P05', kind: 'investigate' });
+    expect(formatBeatCaption(protect, tl, castBy, true)).toMatchObject({
+      channel: 'Night Action · Doctor',
+      body: 'Arthur protected Edmund tonight.'
+    });
+    expect(formatBeatCaption(protect, tl, castBy, false).body).toContain('Turn on Roles');
+    expect(formatBeatCaption(inv, tl, castBy, true)).toMatchObject({
+      channel: 'Night Result · Sheriff',
+      body: 'Edmund: Investigation of Quentin: SUSPICIOUS (MAFIA/SK).'
+    });
+
+    // Legacy timeline fallback: Doctor diary without NightActionSubmitted is surfaced, Sheriff diary with intel is not, Mafia diary is not.
+    const docDiary = mkBeat({ id: 'b-d1', kind: 'diary', actor_seat: 'P07', target_seat: null, text: 'Protecting Edmund tonight.' });
+    const sheriffDiary = mkBeat({ id: 'b-d2', kind: 'diary', actor_seat: 'P06', target_seat: null, text: 'Checking Quentin.' });
+    const mafiaDiary = mkBeat({ id: 'b-d3', kind: 'diary', actor_seat: 'P05', target_seat: null, text: 'Killing Edmund.' });
+    const legacyBeats = [docDiary, sheriffDiary, mafiaDiary, inv];
+    expect(isNightActionBeat(docDiary, legacyBeats, castBy)).toBe(true);
+    expect(isNightActionBeat(sheriffDiary, legacyBeats, castBy)).toBe(false);
+    expect(isNightActionBeat(mafiaDiary, legacyBeats, castBy)).toBe(false);
+    expect(formatBeatCaption(docDiary, { ...tl, beats: legacyBeats }, castBy, true)).toMatchObject({
+      channel: 'Night Action · Doctor',
+      body: 'Arthur: Protecting Edmund tonight.'
+    });
   });
 });

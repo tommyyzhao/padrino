@@ -5,8 +5,73 @@ import type { CastMember, TheaterBeat, TheaterTimeline } from '../types';
 import { formatPhase, formatReason, formatRole, formatWinner } from '../format';
 
 export const SECRET_KINDS = new Set(['mafia_chat', 'jail_chat', 'whisper_secret']);
-// Beats with spoken text. Kinds not listed (challenge, anything newer) show as a caption card.
+// Beats with spoken text. Kinds not listed (challenge, night_action, intel) show as a caption card.
 export const SPOKEN_KINDS = new Set(['speech', 'reply', 'defense', 'blackmailed', ...SECRET_KINDS]);
+
+export type NightActionVisualKind = 'protect' | 'investigate' | 'attack' | 'other';
+
+/**
+ * True when a beat should be staged as a private Night Action / Night Result card in Roles (God) mode.
+ * Covers structured `night_action` & `intel` beats as well as legacy `NightActions` diaries from
+ * Town active roles (e.g. Doctor protects in replays recorded before `NightActionSubmitted` existed).
+ */
+export function isNightActionBeat(
+  beat: TheaterBeat,
+  beats: TheaterBeat[],
+  castBy: Record<string, CastMember>
+): boolean {
+  if (beat.kind === 'night_action' || beat.kind === 'intel') return true;
+  if (beat.kind !== 'diary' || beat.phase !== 'NightActions' || !beat.actor_seat || !beat.text.trim()) {
+    return false;
+  }
+  const actor = castBy[beat.actor_seat];
+  if (!actor || actor.faction !== 'Town' || actor.role === 'Villager' || actor.role === 'Mayor') {
+    return false;
+  }
+  const hasExplicit = beats.some(
+    (other) =>
+      other.day === beat.day &&
+      other.phase === 'NightActions' &&
+      other.actor_seat === beat.actor_seat &&
+      (other.kind === 'night_action' || other.kind === 'intel')
+  );
+  return !hasExplicit;
+}
+
+export function classifyNightActionKind(beat: TheaterBeat): NightActionVisualKind {
+  const action = (beat.meta?.action ?? '').toLowerCase();
+  const intelKind = (beat.meta?.kind ?? '').toUpperCase();
+  if (
+    action === 'protect' ||
+    action === 'guard' ||
+    intelKind === 'ATTACK_SURVIVED' ||
+    intelKind === 'BODYGUARD_SAVE'
+  ) {
+    return 'protect';
+  }
+  if (
+    action === 'investigate' ||
+    action === 'watch' ||
+    action === 'bug' ||
+    intelKind === 'SHERIFF_RESULT' ||
+    intelKind === 'INVESTIGATOR_RESULT' ||
+    intelKind === 'LOOKOUT_RESULT' ||
+    intelKind === 'SPY_RESULT' ||
+    intelKind === 'CONSIGLIERE_RESULT'
+  ) {
+    return 'investigate';
+  }
+  if (
+    action === 'mafiakill' ||
+    action === 'serialkill' ||
+    action === 'vigilanteshoot' ||
+    action === 'jailexecute' ||
+    action === 'blackmail'
+  ) {
+    return 'attack';
+  }
+  return 'other';
+}
 
 // Seats evenly spaced by arc length round the table. Percent coordinates of the stage, first seat
 // at 12 o'clock, clockwise. `aspect` = stage width / height, so spacing is even in pixels.
@@ -123,6 +188,7 @@ export interface StageStateSnapshot {
   activeLastWill: { seat: string; name: string; role: string; text: string } | null;
   activeJail: { jailor: string; prisoner: string; speaker: string; text: string } | null;
   activeChallenge: { from: string; to: string } | null;
+  activeNightAction: { from: string; to: string; kind: NightActionVisualKind } | null;
   mayorRevealed: Set<string>;
 }
 
@@ -135,6 +201,7 @@ export function deriveSnapshotAtBeat(timeline: TheaterTimeline, beatIndex: numbe
   let activeLastWill: StageStateSnapshot['activeLastWill'] = null;
   let activeJail: StageStateSnapshot['activeJail'] = null;
   let activeChallenge: StageStateSnapshot['activeChallenge'] = null;
+  let activeNightAction: StageStateSnapshot['activeNightAction'] = null;
 
   for (const c of timeline.cast) alive[c.seat_id] = true;
   const castBy = Object.fromEntries(timeline.cast.map((c) => [c.seat_id, c]));
@@ -149,6 +216,7 @@ export function deriveSnapshotAtBeat(timeline: TheaterTimeline, beatIndex: numbe
       activeWhisper = null;
       activeLastWill = null;
       activeChallenge = null;
+      activeNightAction = null;
       if (!b.phase.includes('Jail')) activeJail = null;
     } else if (b.kind === 'nomination' || b.kind === 'vote') {
       if (b.actor_seat && b.target_seat && b.meta?.verdict !== 'INNOCENT' && b.meta?.verdict !== 'ABSTAIN') {
@@ -182,6 +250,14 @@ export function deriveSnapshotAtBeat(timeline: TheaterTimeline, beatIndex: numbe
       }
     } else if (b.kind === 'challenge' && b.actor_seat && b.target_seat) {
       if (i === end) activeChallenge = { from: b.actor_seat, to: b.target_seat };
+    } else if ((b.kind === 'night_action' || b.kind === 'intel') && b.actor_seat && b.target_seat) {
+      if (i === end) {
+        activeNightAction = {
+          from: b.actor_seat,
+          to: b.target_seat,
+          kind: classifyNightActionKind(b)
+        };
+      }
     } else if (b.kind === 'jail_chat' && b.actor_seat && b.target_seat) {
       if (i === end) {
         activeJail = {
@@ -194,7 +270,17 @@ export function deriveSnapshotAtBeat(timeline: TheaterTimeline, beatIndex: numbe
     }
   }
 
-  return { alive, revealedByTable, votes, activeWhisper, activeLastWill, activeJail, activeChallenge, mayorRevealed };
+  return {
+    alive,
+    revealedByTable,
+    votes,
+    activeWhisper,
+    activeLastWill,
+    activeJail,
+    activeChallenge,
+    activeNightAction,
+    mayorRevealed
+  };
 }
 
 export function formatBeatCaption(
@@ -205,32 +291,55 @@ export function formatBeatCaption(
 ): { channel: string; headline: string; body: string } {
   const actor = beat.actor_seat ? castBy[beat.actor_seat] : null;
   const target = beat.target_seat ? castBy[beat.target_seat] : null;
-  const isSecret = beat.visibility === 'Mafia' || beat.visibility === 'Whisper' || beat.visibility === 'Jail';
+  const isPrivateNight =
+    beat.kind === 'night_action' ||
+    beat.kind === 'intel' ||
+    (beat.kind === 'diary' && beat.phase === 'NightActions');
+  const isSecret =
+    beat.visibility === 'Mafia' ||
+    beat.visibility === 'Whisper' ||
+    beat.visibility === 'Jail' ||
+    isPrivateNight;
 
+  const roleTag = actor ? formatRole(beat.meta?.role ?? actor.role) : '';
   const channel =
     beat.kind === 'mafia_chat'
       ? 'Mafia Backroom'
       : beat.kind === 'jail_chat'
         ? 'Jail Interrogation'
-        : beat.kind === 'defense'
-          ? 'Defense on Trial'
-          : beat.kind === 'death'
-            ? 'Elimination'
-            : beat.kind === 'verdict'
-              ? 'Final Verdict'
-              : beat.kind === 'mayor_reveal'
-                ? 'Mayor Reveals'
-                : beat.kind === 'whisper_announce' || beat.kind === 'whisper_secret'
-                  ? 'Private Whisper'
-                  : beat.kind === 'challenge'
-                    ? 'Challenge'
-                    : beat.kind === 'reply'
-                      ? 'Reply'
-                  : beat.kind === 'nomination' || beat.kind === 'vote'
-                    ? 'Vote Cast'
-                    : beat.kind === 'phase'
-                      ? formatPhase(beat.phase)
-                      : 'Table Discussion';
+        : beat.kind === 'night_action'
+          ? roleTag
+            ? `Night Action · ${roleTag}`
+            : 'Night Action'
+          : beat.kind === 'intel'
+            ? beat.meta?.kind === 'ATTACK_SURVIVED' || beat.meta?.kind === 'BODYGUARD_SAVE'
+              ? 'Saved in the Dark'
+              : roleTag
+                ? `Night Result · ${roleTag}`
+                : 'Night Intel'
+            : beat.kind === 'diary' && beat.phase === 'NightActions'
+              ? roleTag
+                ? `Night Action · ${roleTag}`
+                : 'Night Action'
+              : beat.kind === 'defense'
+                ? 'Defense on Trial'
+                : beat.kind === 'death'
+                  ? 'Elimination'
+                  : beat.kind === 'verdict'
+                    ? 'Final Verdict'
+                    : beat.kind === 'mayor_reveal'
+                      ? 'Mayor Reveals'
+                      : beat.kind === 'whisper_announce' || beat.kind === 'whisper_secret'
+                        ? 'Private Whisper'
+                        : beat.kind === 'challenge'
+                          ? 'Challenge'
+                          : beat.kind === 'reply'
+                            ? 'Reply'
+                            : beat.kind === 'nomination' || beat.kind === 'vote'
+                              ? 'Vote Cast'
+                              : beat.kind === 'phase'
+                                ? formatPhase(beat.phase)
+                                : 'Table Discussion';
 
   const headline = actor ? `${actor.display_name} · ${actor.model_label}` : formatPhase(beat.phase);
 
@@ -238,7 +347,50 @@ export function formatBeatCaption(
     return {
       channel,
       headline,
-      body: 'Private conversation. Turn on Roles to listen in.'
+      body: isPrivateNight
+        ? 'Hidden night action. Turn on Roles to see night moves.'
+        : 'Private conversation. Turn on Roles to listen in.'
+    };
+  }
+  if (beat.kind === 'night_action' && actor) {
+    const action = beat.meta?.action ?? beat.text;
+    const actorName = actor.display_name;
+    const targetName = target?.display_name ?? beat.target_seat ?? '';
+    const selfTarget = beat.target_seat != null && beat.target_seat === beat.actor_seat;
+    const bodyByAction: Record<string, string> = {
+      Protect: selfTarget ? `${actorName} protected themselves tonight.` : `${actorName} protected ${targetName} tonight.`,
+      Investigate: `${actorName} investigated ${targetName} tonight.`,
+      Guard: `${actorName} stood guard over ${targetName}.`,
+      Watch: `${actorName} watched ${targetName} through the night.`,
+      Bug: `${actorName} bugged ${targetName} to track Mafia visits.`,
+      VigilanteShoot: `${actorName} took aim at ${targetName}.`,
+      MafiaKill: `${actorName} targeted ${targetName} for the Mafia kill.`,
+      SerialKill: `${actorName} stalked ${targetName} in the dark.`,
+      Blackmail: `${actorName} blackmailed ${targetName}.`,
+      JailExecute: `${actorName} ordered the execution of ${targetName}.`,
+      Roleblock: `${actorName} distracted ${targetName} for the night.`
+    };
+    return {
+      channel,
+      headline,
+      body: bodyByAction[action] ?? (targetName ? `${actorName} used ${action} on ${targetName}.` : `${actorName} acted (${action}).`)
+    };
+  }
+  if (beat.kind === 'intel') {
+    const clean = humanizeSeatMentions(beat.text, castBy);
+    const body =
+      actor && beat.meta?.kind === 'ATTACK_SURVIVED'
+        ? `${actor.display_name} was attacked, but someone nursed them back to health!`
+        : actor && !clean.toLowerCase().includes(actor.display_name.toLowerCase())
+          ? `${actor.display_name}: ${clean}`
+          : clean;
+    return { channel, headline, body };
+  }
+  if (beat.kind === 'diary' && beat.phase === 'NightActions' && actor) {
+    return {
+      channel,
+      headline,
+      body: `${actor.display_name}: ${humanizeSeatMentions(beat.text, castBy)}`
     };
   }
   if (beat.kind === 'verdict') {

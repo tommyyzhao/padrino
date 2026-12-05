@@ -4,9 +4,11 @@
   import { fetchBundle, verifyBundleHashChain } from '$lib/api';
   import { formatPhase, formatRole, formatRuleset, formatWinner } from '$lib/format';
   import {
+    classifyNightActionKind,
     deriveSnapshotAtBeat,
     formatBeatCaption,
     humanizeSeatMentions,
+    isNightActionBeat,
     seatRing,
     SECRET_KINDS as SECRET,
     SPOKEN_KINDS as SPOKEN,
@@ -26,7 +28,7 @@
   const SPEEDS = [1, 2, 4];
   // Phones: height of the strip under the table where the texts dock.
   const DOCK = 136;
-  const OFFSTAGE = new Set(['diary', 'last_will', 'intel']);
+  const OFFSTAGE = new Set(['diary', 'last_will']);
 
   let scroller: HTMLDivElement | undefined = $state();
   let w = $state(1000);
@@ -64,10 +66,13 @@
     )
   );
 
-  // With Roles on, the secret line replaces its public "whispered to" notice; with Roles off the
-  // backroom lines are skipped entirely.
+  // With Roles on, secret backroom chat + night role actions/results play on stage; with Roles off
+  // (Fog-of-War play-along), private chat and night role moves stay hidden.
   const steps = $derived(
     timeline.beats.flatMap((b, i) => {
+      if (isNightActionBeat(b, timeline.beats, castBy)) {
+        return godMode ? [{ i, c: 0, n: 1 }] : [];
+      }
       if (OFFSTAGE.has(b.kind) || (godMode ? b.kind === 'whisper_announce' : SECRET.has(b.kind))) return [];
       const n = Math.max(1, texts.get(b.id)?.length ?? 0);
       return Array.from({ length: n }, (_, c) => ({ i, c, n }));
@@ -204,6 +209,12 @@
     if (!wh || !ringBy[wh.from] || !ringBy[wh.to]) return null;
     return { a: ringBy[wh.from], b: ringBy[wh.to] };
   });
+  const nightActionLine = $derived.by(() => {
+    const na = godMode ? snap.activeNightAction : null;
+    if (!na || na.from === na.to || !ringBy[na.from] || !ringBy[na.to]) return null;
+    return { a: ringBy[na.from], b: ringBy[na.to], kind: na.kind };
+  });
+  const isCurrentNightAction = $derived(beat ? isNightActionBeat(beat, timeline.beats, castBy) : false);
 
   const keyMoments = $derived.by(() => {
     const out: Array<{ p: number; pct: number; label: string; kind: string }> = [];
@@ -223,7 +234,9 @@
 
   const visibleTranscript = $derived(
     timeline.beats.slice(0, beatIndex + 1).filter((b) => {
-      if (OFFSTAGE.has(b.kind) || b.kind === 'phase') return false;
+      if (b.kind === 'phase') return false;
+      if (isNightActionBeat(b, timeline.beats, castBy)) return godMode;
+      if (OFFSTAGE.has(b.kind)) return false;
       return godMode || !(b.visibility === 'Mafia' || b.visibility === 'Whisper' || b.visibility === 'Jail');
     })
   );
@@ -319,7 +332,12 @@
       playing = false;
       return;
     }
-    const ms = Math.max(900, speaker ? (chunks[step.c]?.length ?? 0) * 60 : 0) / speed;
+    const baseMs = speaker
+      ? (chunks[step.c]?.length ?? 0) * 60
+      : isCurrentNightAction
+        ? Math.max(1500, (caption?.body.length ?? 0) * 42)
+        : 0;
+    const ms = Math.max(900, baseMs) / speed;
     const t = setTimeout(() => goToPos(p + 1), ms);
     return () => clearTimeout(t);
   });
@@ -381,6 +399,15 @@
                   x2={whisperLine.b.x}
                   y2={whisperLine.b.y}
                   class="whisper"
+                />
+              {/if}
+              {#if nightActionLine}
+                <line
+                  x1={nightActionLine.a.x}
+                  y1={nightActionLine.a.y}
+                  x2={nightActionLine.b.x}
+                  y2={nightActionLine.b.y}
+                  class="night-action {nightActionLine.kind}"
                 />
               {/if}
               {#if tail}<polygon points={tail} class="tail" class:needle={compact} style="--lab: {speakerSeat?.color || '#d9d5c9'}" />{/if}
@@ -466,6 +493,11 @@
                       <div class="eyebrow">Final verdict</div>
                       <div class="big">{caption.headline}</div>
                       <p>{caption.body}</p>
+                    </div>
+                  {:else if isCurrentNightAction}
+                    <div class="card note night-action {classifyNightActionKind(beat)}">
+                      <div class="eyebrow">{caption.channel}</div>
+                      <p>{caption.body || caption.headline}</p>
                     </div>
                   {:else}
                     <div class="card note">
@@ -762,6 +794,30 @@
   .overlay line.whisper {
     stroke-dasharray: 5 5;
     stroke-opacity: 0.8;
+  }
+  .overlay line.night-action {
+    stroke: #6eb5e5;
+    stroke-width: 2;
+    stroke-dasharray: 6 4;
+    stroke-opacity: 0.9;
+  }
+  .overlay line.night-action.protect {
+    stroke: #5cd69a;
+  }
+  .overlay line.night-action.investigate {
+    stroke: #6eb5e5;
+  }
+  .overlay line.night-action.attack {
+    stroke: #e04258;
+  }
+  .card.night-action {
+    border-color: rgba(110, 181, 229, 0.45);
+  }
+  .card.night-action.protect {
+    border-color: rgba(92, 214, 154, 0.5);
+  }
+  .card.night-action.attack {
+    border-color: rgba(224, 66, 88, 0.5);
   }
   .tail {
     fill: #d9d5c9;

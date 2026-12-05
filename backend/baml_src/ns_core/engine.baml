@@ -886,6 +886,20 @@ function commit_night_resolution(
         if (sub != null && seat != null) {
             record_rationale(state, sid, sub.rationale_summary);
             record_last_will_update(state, spec, seat, sub.last_will_update);
+            if (spec.chat_v2 && sub.action != ActionKind.Noop) {
+                append_event(
+                    state,
+                    "NightActionSubmitted",
+                    EventVisibility.Private,
+                    sid,
+                    sub.target_seat,
+                    {
+                        "action": sub.action.to_string(),
+                        "role": seat.role.to_string(),
+                        "faction": seat.faction.to_string(),
+                    },
+                );
+            }
         }
     }
 
@@ -1320,6 +1334,8 @@ function estimate_beat_duration_ms(kind: string, text: string) -> int throws nev
     match (kind) {
         "phase" => 1600,
         "vote" | "nomination" | "challenge" => 950,
+        "night_action" => 1600,
+        "intel" => 1900,
         "whisper_announce" => 1100,
         "death" | "jester" | "verdict" => 3200,
         "night_summary" => 2200,
@@ -1369,6 +1385,7 @@ function build_theater_timeline(state: GameState, cast: TheaterCastMember[]) -> 
             "NominationSubmitted" => "nomination",
             "TrialVoteSubmitted" => "vote",
             "TrialResolved" => "trial_result",
+            "NightActionSubmitted" => "night_action",
             "NightResolved" => "night_summary",
             "PlayerEliminated" => "death",
             "MayorRevealed" => "mayor_reveal",
@@ -1444,11 +1461,12 @@ function build_theater_timeline(state: GameState, cast: TheaterCastMember[]) -> 
 
         let text = ev.data.get("text")
             ?? ev.data.get("summary")
+            ?? ev.data.get("action")
             ?? ev.data.get("reason")
             ?? ev.data.get("cause")
             ?? ev.data.get("phase")
             ?? "";
-        let dur = if (kind is "diary" | "last_will" | "intel" | "whisper_secret") {
+        let dur = if (kind is "diary" | "last_will" | "whisper_secret") {
             0 // Sidecar X-ray beats attach instantaneously to timeline without inflating playback time
         } else {
             estimate_beat_duration_ms(kind, text)

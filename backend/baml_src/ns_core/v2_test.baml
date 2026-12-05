@@ -412,6 +412,57 @@ testset "ProtocolV2Engine" {
         assert.is_true(kinds.includes("reply"))
     }
 
+    test "classic7_v2 night resolution emits NightActionSubmitted and projects night_action + intel beats" {
+        let spec = get_ruleset(CLASSIC7_V2_ID);
+        let g = create_game("g-night-beats", CLASSIC7_V2_ID, "seed-night-beats");
+        let doc = g.seats.find((s) -> { s.role == Role.Doctor }) ?? g.seats[0];
+        let sheriff = g.seats.find((s) -> { s.role == Role.Sheriff }) ?? g.seats[1];
+        let mafia = g.seats.find((s) -> { s.faction == Faction.Mafia }) ?? g.seats[2];
+        advance_phase(g, PhaseKind.NightActions, 0);
+        let subs: map<string, TurnSubmission> = {};
+        subs.set(
+            doc.seat_id,
+            blank_sub(
+                doc.seat_id,
+                action = ActionKind.Protect,
+                target = sheriff.seat_id,
+            ),
+        );
+        subs.set(
+            sheriff.seat_id,
+            blank_sub(
+                sheriff.seat_id,
+                action = ActionKind.Investigate,
+                target = mafia.seat_id,
+            ),
+        );
+        subs.set(
+            mafia.seat_id,
+            blank_sub(
+                mafia.seat_id,
+                action = ActionKind.MafiaKill,
+                target = sheriff.seat_id,
+            ),
+        );
+        commit_night_resolution(g, spec, subs, SeededRng.new("seed-night-beats:n0"));
+        assert.is_true(verify_event_chain(g.events, g.tip_hash).valid);
+        let tl = build_theater_timeline(g, []);
+        let na = tl.beats.filter((b) -> { b.kind == "night_action" });
+        let intel = tl.beats.filter((b) -> { b.kind == "intel" });
+        assert.equal(na.length(), 3);
+        assert.is_true(na.some((b) -> {
+            b.actor_seat == doc.seat_id
+                && b.target_seat == sheriff.seat_id
+                && b.meta.get("action") == "Protect"
+                && b.duration_ms > 0
+        }));
+        assert.is_true(intel.some((b) -> {
+            b.actor_seat == sheriff.seat_id
+                && b.meta.get("kind") == "SHERIFF_RESULT"
+                && b.duration_ms > 0
+        }))
+    }
+
     test "classic7_v2 fuzz games valid chains (shard 1/5: 0..99)" {
         assert.equal(V2_FUZZ_GAMES, 500);
         assert_v2_fuzz_shard(0, 100)
