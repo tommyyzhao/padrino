@@ -68,10 +68,11 @@ function per_model_token_stats(sets: RatedSet[]) -> map<string, ModelTokenAvg> t
         let set_acc: map<string, ModelTokenAcc> = {};
         for (let g in counted) {
             for (let sid in g.cast.keys()) {
-                let slug = g.cast.get(sid) ?? "";
-                if (slug.length() == 0) {
+                let raw = g.cast.get(sid) ?? "";
+                if (raw.length() == 0) {
                     continue;
                 }
+                let slug = canonical_model_slug(raw);
                 let cur = set_acc.get(slug)
                     ?? ModelTokenAcc {
                         games: 0,
@@ -85,10 +86,11 @@ function per_model_token_stats(sets: RatedSet[]) -> map<string, ModelTokenAvg> t
                 });
             }
             for (let c in g.calls) {
-                let slug = g.cast.get(c.seat_id) ?? c.requested_model;
-                if (slug.length() == 0) {
+                let raw = g.cast.get(c.seat_id) ?? c.requested_model;
+                if (raw.length() == 0) {
                     continue;
                 }
+                let slug = canonical_model_slug(raw);
                 let cur = set_acc.get(slug)
                     ?? ModelTokenAcc {
                         games: 0,
@@ -231,10 +233,12 @@ function rated_game(g: GameFile) -> root.ratings.RatedGame throws baml.errors.In
             })
             .sort_by_key((k) -> { k })
             .map((k) -> {
-                g.cast.get(k.slice(8, k.length()))
-                    ?? throw baml.errors.InvalidArgument {
-                        message: `game ${g.game_id}: no model for ${k}`,
-                    }
+                canonical_model_slug(
+                    g.cast.get(k.slice(8, k.length()))
+                        ?? throw baml.errors.InvalidArgument {
+                            message: `game ${g.game_id}: no model for ${k}`,
+                        },
+                )
             })
     };
     root.ratings.RatedGame {
@@ -269,8 +273,9 @@ function build_rated_board(sets: RatedSet[], computed_at: string, seed: string) 
     for (let g in complete) {
         for (let c in g.calls) {
             if (c.fallback) {
-                let slug = g.cast.get(c.seat_id) ?? c.requested_model;
-                if (slug.length() > 0) {
+                let raw = g.cast.get(c.seat_id) ?? c.requested_model;
+                if (raw.length() > 0) {
+                    let slug = canonical_model_slug(raw);
                     fallback_by_model.set(slug, (fallback_by_model.get(slug) ?? 0) + 1);
                 }
             }
@@ -281,13 +286,29 @@ function build_rated_board(sets: RatedSet[], computed_at: string, seed: string) 
         for (let g in s.games) {
             if (is_void(g)) {
                 for (let sid in g.cast.keys()) {
-                    let slug = g.cast.get(sid) ?? "";
-                    if (slug.length() > 0) {
+                    let raw = g.cast.get(sid) ?? "";
+                    if (raw.length() > 0) {
+                        let slug = canonical_model_slug(raw);
                         void_by_model.set(slug, (void_by_model.get(slug) ?? 0) + 1);
                     }
                 }
             }
         }
+    }
+    let canonical_calls: map<string, ModelReliability> = {};
+    let raw_rel = reliability(complete.flat_map((g) -> { g.calls }));
+    for (let k in raw_rel.keys()) {
+        let slug = canonical_model_slug(k);
+        let add = raw_rel[k];
+        let prev = canonical_calls.get(slug)
+            ?? ModelReliability {
+                calls: 0,
+                failed: 0,
+            };
+        canonical_calls.set(slug, ModelReliability {
+            calls: prev.calls + add.calls,
+            failed: prev.failed + add.failed,
+        });
     }
     let rated_games = complete.map((g) -> { rated_game(g) });
     let solver_fit = if (rated_games.length() == 0) {
@@ -299,12 +320,7 @@ function build_rated_board(sets: RatedSet[], computed_at: string, seed: string) 
         []
     } else {
         root.ratings
-            .town_mafia_leaderboard(
-                rated_games,
-                {},
-                seed,
-                call_counts = reliability(complete.flat_map((g) -> { g.calls })),
-            )
+            .town_mafia_leaderboard(rated_games, {}, seed, call_counts = canonical_calls)
             .map((r) -> {
                 let meta = model_visual_meta(r.model);
                 let ts = token_stats.get(r.model);
@@ -477,10 +493,12 @@ function publish_game(g: GameFile, now_iso: string) -> PublishedGame {
             message: `game ${g.game_id}: not finished`,
         };
     let slugs = st.seats.map((s) -> {
-        g.cast.get(s.seat_id)
-            ?? throw baml.errors.InvalidArgument {
-                message: `game ${g.game_id}: no model for ${s.seat_id}`,
-            }
+        canonical_model_slug(
+            g.cast.get(s.seat_id)
+                ?? throw baml.errors.InvalidArgument {
+                    message: `game ${g.game_id}: no model for ${s.seat_id}`,
+                },
+        )
     });
     let cast = build_cast_members(st, slugs);
     let timeline = root.core.build_theater_timeline(st, cast);

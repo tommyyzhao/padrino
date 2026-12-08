@@ -147,6 +147,131 @@ testset "RatedBoard" {
         ]);
         assert.is_true(model_list_pricing("local/gemma-4-12b-q4") == null);
         assert.is_true(model_list_pricing("unknown/foo") == null);
+
+        // Canonicalization merges contributor tiers & release aliases while separating thinking levels.
+        assert.equal(
+            canonical_model_slug("muse/muse-spark-1.3-contributor(low)"),
+            "muse/muse-spark-1.3(low)",
+        );
+        assert.equal(
+            canonical_model_slug("muse/muse-spark-1.3-contributor(high)"),
+            "muse/muse-spark-1.3(high)",
+        );
+        assert.equal(
+            canonical_model_slug("muse/muse-wonder-1.0-contributor(low)"),
+            "muse/muse-wonder-1.0(low)",
+        );
+        assert.equal(
+            canonical_model_slug("mistral/mistral-medium-latest(high)"),
+            "mistral/mistral-medium-3-5(high)",
+        );
+        assert.equal(
+            canonical_model_slug("mistral/mistral-medium-3-5"),
+            "mistral/mistral-medium-3-5",
+        );
+        let wonder = model_visual_meta("muse/muse-wonder-1.0-contributor(low)");
+        assert.equal([wonder.display_label, wonder.lab], [
+            "Muse Wonder 1.0 (low)",
+            "meta",
+        ]);
+        let wonder_p = model_list_pricing("muse/muse-wonder-1.0-contributor(low)");
+        assert.equal(
+            [wonder_p?.input_per_million, wonder_p?.output_per_million],
+            [4.00, 20.00],
+        );
+        let mml = model_visual_meta("mistral/mistral-medium-latest(high)");
+        assert.equal([mml.display_label, mml.lab], [
+            "Mistral Medium 3.5 (high)",
+            "mistral",
+        ]);
+        let mml_p = model_list_pricing("mistral/mistral-medium-latest(high)");
+        assert.equal([mml_p?.input_per_million, mml_p?.output_per_million], [
+            1.50,
+            7.50,
+        ]);
+    }
+
+    test "contributor tier merges into base model Elo while thinking levels stay separate" {
+        let out_a = rated_tmp_dir("canon-a");
+        let out_b = rated_tmp_dir("canon-b");
+        defer {
+            baml.fs.remove_dir_all(out_a) catch_all (_) {
+                _ => null,
+            };
+            baml.fs.remove_dir_all(out_b) catch_all (_) {
+                _ => null,
+            }
+        }
+        let lineup_a = [
+            "muse/muse-spark-1.3(low)",
+            "muse/muse-wonder-1.0(low)",
+            "mistral/mistral-large-4(low)",
+            "mistral/mistral-large-4(high)",
+            "mistral/zai-glm-5-3-flash(low)",
+            "mistral/zai-glm-5-3-flash(high)",
+            "mistral/mistral-medium-3-5",
+        ];
+        let lineup_b = [
+            "muse/muse-spark-1.3-contributor(low)",
+            "muse/muse-wonder-1.0-contributor(low)",
+            "mistral/mistral-large-4(low)",
+            "mistral/mistral-large-4(high)",
+            "mistral/zai-glm-5-3-flash(low)",
+            "mistral/zai-glm-5-3-flash(high)",
+            "mistral/mistral-medium-latest(high)",
+        ];
+        let gw = Gateway {
+            url: "http://fake.invalid/v1",
+            key: TEST_KEY,
+            time_limit_s: V2_CALL_TIME_LIMIT_SECONDS,
+            transport: fake_transport(TEST_KEY, ""),
+        };
+        preflight_with(out_a, lineup_a, gw);
+        plan_set_file(out_a, "ca", "canon-a", lineup_a.join(","));
+        run_block_with(
+            out_a,
+            "rated",
+            gateway_caller(gw),
+            retry_waits_ms = NO_WAITS,
+        );
+        preflight_with(out_b, lineup_b, gw);
+        plan_set_file(out_b, "cb", "canon-b", lineup_b.join(","));
+        run_block_with(
+            out_b,
+            "rated",
+            gateway_caller(gw),
+            retry_waits_ms = NO_WAITS,
+        );
+        let board = build_rated_board(
+            [load_rated_set(out_a), load_rated_set(out_b)],
+            "2026-12-07T00:00:00Z",
+            "canon-seed",
+        );
+        // 6 shared canonical models (42 games each) + medium-3-5 (21G) + medium-3-5(high) (21G) = 8 rows.
+        assert.equal(board.rows.length(), 8);
+        let spark = board.rows.find((r) -> { r.entity_id == "muse/muse-spark-1.3(low)" });
+        assert.equal(spark?.games, 42);
+        let wonder = board.rows.find((r) -> { r.entity_id == "muse/muse-wonder-1.0(low)" });
+        assert.equal(wonder?.games, 42);
+        let med_base = board.rows.find((r) -> { r.entity_id == "mistral/mistral-medium-3-5" });
+        let med_high =
+            board.rows.find((r) -> { r.entity_id == "mistral/mistral-medium-3-5(high)" });
+        assert.equal(med_base?.games, 21);
+        assert.equal(med_high?.games, 21);
+        let ml4_low = board.rows.find((r) -> { r.entity_id == "mistral/mistral-large-4(low)" });
+        let ml4_high = board.rows.find((r) -> { r.entity_id == "mistral/mistral-large-4(high)" });
+        assert.equal(ml4_low?.games, 42);
+        assert.equal(ml4_high?.games, 42);
+        let pub = publish_game(
+            read_game(`${out_b}/rated/cb-rated-g0-a1.json`) ?? throw "missing cb g0",
+            "2026-12-07T00:00:00Z",
+        );
+        assert.is_true(
+            pub.performances.some((p) -> { p.entity_id == "muse/muse-spark-1.3(low)" }),
+        );
+        assert.is_true(
+            !pub.performances.some((p) -> { p.entity_id.includes("-contributor") }),
+        )
     }
 
     test "set end to end: in progress, complete board, draw, void replay, dry-run publish" {

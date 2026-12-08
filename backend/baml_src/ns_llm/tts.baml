@@ -21,6 +21,38 @@ const SPARE_VOICES: string[] = [
     "Despina",
 ];
 
+// Canonical Elo/leaderboard identity: contributor tiers share weights with standard tiers, and
+// provider aliases for the same release (e.g. mistral-medium-latest -> mistral-medium-3-5)
+// collapse together, while thinking-effort suffixes such as (low)/(high) always remain distinct.
+function canonical_model_slug(slug: string) -> string throws never {
+    let trimmed = slug.trim();
+    let open = trimmed.last_index_of("(") ?? -1;
+    let base = if (trimmed.ends_with(")") && open > 0) {
+        trimmed.slice(0, open).trim()
+    } else {
+        trimmed
+    };
+    let suffix = if (trimmed.ends_with(")") && open > 0) {
+        trimmed.slice(open, trimmed.length())
+    } else {
+        ""
+    };
+    let normalized = if (base.to_lower_case().ends_with("-contributor")) {
+        base.slice(0, base.length() - "-contributor".length())
+    } else {
+        base
+    };
+    let lower = normalized.to_lower_case();
+    let aliased = if (
+        lower == "mistral/mistral-medium-latest" || lower == "mistral/mistral-medium-3.5"
+    ) {
+        "mistral/mistral-medium-3-5"
+    } else {
+        normalized
+    };
+    `${aliased}${suffix}`
+}
+
 function model_visual_meta(slug: string, duplicate_index: int = 0) -> ModelVisualMeta throws never {
     let lower = slug.to_lower_case();
     let base = if (lower.includes("opus")) {
@@ -130,7 +162,11 @@ function model_visual_meta(slug: string, duplicate_index: int = 0) -> ModelVisua
             voice_id: "Charon",
             voice_style: "commanding, deliberate, cool authority",
         }
-    } else if (lower.includes("mistral-medium-3-5")) {
+    } else if (
+        lower.includes("mistral-medium-3-5")
+            || lower.includes("mistral-medium-3.5")
+            || lower.includes("mistral-medium-latest")
+    ) {
         ModelVisualMeta {
             model_slug: slug,
             display_label: "Mistral Medium 3.5",
@@ -149,6 +185,14 @@ function model_visual_meta(slug: string, duplicate_index: int = 0) -> ModelVisua
             lab: "zhipu",
             voice_id: "Laomedeia",
             voice_style: "upbeat, fast talker who fills every silence",
+        }
+    } else if (lower.includes("muse-wonder")) {
+        ModelVisualMeta {
+            model_slug: slug,
+            display_label: "Muse Wonder 1.0",
+            lab: "meta",
+            voice_id: "Vindemiatrix",
+            voice_style: "composed, incisive, quietly formidable",
         }
     } else if (lower.includes("muse-spark")) {
         ModelVisualMeta {
@@ -248,6 +292,12 @@ function model_list_pricing(slug: string) -> ModelPricing? throws never {
             input_per_million: 0.15,
             output_per_million: 0.60,
         }
+    } else if (lower.includes("muse-wonder")) {
+        // Meta Muse Wonder 1.0 standard API ($4.00 / $20.00).
+        ModelPricing {
+            input_per_million: 4.00,
+            output_per_million: 20.00,
+        }
     } else if (lower.includes("muse-spark")) {
         // Meta Muse Spark standard API ($1.25 / $4.25; Contributor tier $0.10 / $0.20).
         ModelPricing {
@@ -289,7 +339,11 @@ function model_list_pricing(slug: string) -> ModelPricing? throws never {
             input_per_million: 0.70,
             output_per_million: 2.10,
         }
-    } else if (lower.includes("mistral-medium-3-5")) {
+    } else if (
+        lower.includes("mistral-medium-3-5")
+            || lower.includes("mistral-medium-3.5")
+            || lower.includes("mistral-medium-latest")
+    ) {
         ModelPricing {
             input_per_million: 1.50,
             output_per_million: 7.50,
