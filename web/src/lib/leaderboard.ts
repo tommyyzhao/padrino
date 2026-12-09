@@ -7,6 +7,12 @@ export interface RatedRow {
   elo: number;
   ci_low: number;
   ci_high: number;
+  town_elo?: number | null;
+  town_ci_low?: number | null;
+  town_ci_high?: number | null;
+  mafia_elo?: number | null;
+  mafia_ci_low?: number | null;
+  mafia_ci_high?: number | null;
   games: number;
   town_games: number;
   town_wins: number;
@@ -80,11 +86,42 @@ export function settledAbove(rows: RatedRow[], i: number): boolean {
   return !!next && !barsOverlap(rows[i], next) && rows[i].ci_low > next.ci_high;
 }
 
+export function hasRoleSplit(
+  rows: Array<Pick<RatedRow, 'town_elo' | 'town_ci_low' | 'town_ci_high' | 'mafia_elo' | 'mafia_ci_low' | 'mafia_ci_high'>>
+): boolean {
+  return rows.some(
+    (r) =>
+      r.town_elo != null &&
+      r.town_ci_low != null &&
+      r.town_ci_high != null &&
+      r.mafia_elo != null &&
+      r.mafia_ci_low != null &&
+      r.mafia_ci_high != null
+  );
+}
+
 /** Shared horizontal Elo axis, rounded out to multiples of 100. */
-export function axisBounds(rows: Array<Pick<RatedRow, 'elo' | 'ci_low' | 'ci_high'>>): { min: number; max: number } {
+export function axisBounds(
+  rows: Array<
+    Pick<
+      RatedRow,
+      'elo' | 'ci_low' | 'ci_high' | 'town_elo' | 'town_ci_low' | 'town_ci_high' | 'mafia_elo' | 'mafia_ci_low' | 'mafia_ci_high'
+    >
+  >
+): { min: number; max: number } {
   if (rows.length === 0) return { min: 1000, max: 2000 };
-  const lo = Math.min(...rows.map((r) => Math.min(r.ci_low, r.elo)));
-  const hi = Math.max(...rows.map((r) => Math.max(r.ci_high, r.elo)));
+  const vals: number[] = [];
+  for (const r of rows) {
+    vals.push(r.ci_low, r.elo, r.ci_high);
+    if (r.town_ci_low != null) vals.push(r.town_ci_low);
+    if (r.town_elo != null) vals.push(r.town_elo);
+    if (r.town_ci_high != null) vals.push(r.town_ci_high);
+    if (r.mafia_ci_low != null) vals.push(r.mafia_ci_low);
+    if (r.mafia_elo != null) vals.push(r.mafia_elo);
+    if (r.mafia_ci_high != null) vals.push(r.mafia_ci_high);
+  }
+  const lo = Math.min(...vals);
+  const hi = Math.max(...vals);
   return { min: Math.floor(lo / 100) * 100, max: Math.ceil(hi / 100) * 100 };
 }
 

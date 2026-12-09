@@ -251,4 +251,78 @@ testset "TownMafia" {
         assert.is_true(tm_elo_of(fit, "m6") - tm_elo_of(fit, "m0") > 250.0);
         assert.is_true(fit.alpha < 0.4)
     }
+
+    test "role-split solver separates Town specialists from Mafia specialists on mixed-pool schedules" {
+        // 12-model mixed pool where m0 is a strong Town / weak Mafia specialist and m1 is the opposite.
+        let pool = [
+            "m0",
+            "m1",
+            "m2",
+            "m3",
+            "m4",
+            "m5",
+            "m6",
+            "m7",
+            "m8",
+            "m9",
+            "m10",
+            "m11",
+        ];
+        let true_town: map<string, float> = {
+            "m0": 2.5,
+            "m1": -2.5,
+            "m2": 0.0,
+            "m3": 0.0,
+            "m4": 0.0,
+            "m5": 0.0,
+            "m6": 0.0,
+            "m7": 0.0,
+            "m8": 0.0,
+            "m9": 0.0,
+            "m10": 0.0,
+            "m11": 0.0,
+        };
+        let true_mafia: map<string, float> = {
+            "m0": -2.5,
+            "m1": 2.5,
+            "m2": 0.0,
+            "m3": 0.0,
+            "m4": 0.0,
+            "m5": 0.0,
+            "m6": 0.0,
+            "m7": 0.0,
+            "m8": 0.0,
+            "m9": 0.0,
+            "m10": 0.0,
+            "m11": 0.0,
+        };
+        let plans = root.core.plan_mixed_pool("role-sep", "role-sep-seed", pool, 180);
+        let rng = root.core.SeededRng.new("role-sep-outcomes");
+        let games = plans.map((gp) -> {
+            let town = [gp.sheriff, gp.doctor].concat(gp.villagers);
+            let t_mean = town.reduce((a, m) -> { a + (true_town.get(m) ?? 0.0) }, 0.0) / 5.0;
+            let m_mean = gp.mafia.reduce((a, m) -> { a + (true_mafia.get(m) ?? 0.0) }, 0.0) / 2.0;
+            let town_won = rng.next_float() < logistic(t_mean - m_mean);
+            RatedGame {
+                game_id: `rs-${gp.game_index}`,
+                set_id: "role-sep",
+                town: town,
+                mafia: gp.mafia,
+                town_score: if (town_won) { 1.0 } else { 0.0 },
+                protocol_version: "p1",
+            }
+        });
+        let split = fit_role_split(games, prior_sd_elo = 500.0, role_corr = 0.4);
+        assert.is_true(split.converged);
+        let i0 = split.models.index_of("m0") ?? 0;
+        let i1 = split.models.index_of("m1") ?? 1;
+        // m0 must dominate m1 as Town, while m1 must dominate m0 as Mafia!
+        assert.is_true(split.town_elo[i0] > split.town_elo[i1] + 150.0);
+        assert.is_true(split.mafia_elo[i1] > split.mafia_elo[i0] + 150.0);
+        let rows = town_mafia_leaderboard(games, {}, "role-sep-lb");
+        let r0 = rows.find((r) -> { r.model == "m0" });
+        let r1 = rows.find((r) -> { r.model == "m1" });
+        assert.is_true((r0?.town_elo ?? 0.0) > (r1?.town_elo ?? 0.0) + 100.0);
+        assert.is_true((r1?.mafia_elo ?? 0.0) > (r0?.mafia_elo ?? 0.0) + 100.0)
+    }
 }

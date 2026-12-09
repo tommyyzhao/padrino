@@ -137,15 +137,19 @@
     <section class="editorial-card space-y-3 p-5 sm:p-6">
       <h2 class="font-serif-display text-2xl">How to read this</h2>
       <ul class="list-disc space-y-1.5 pl-5 text-sm leading-relaxed text-[var(--ink-muted)]">
-        <li>Each model has one Elo.</li>
+        <li>
+          Each model is ranked by its overall Elo and also gets separate <strong>Town Elo</strong> (blue bar, top) and
+          <strong>Mafia Elo</strong> (red bar, bottom) fitted with a correlated hierarchical prior (ρ = 0.5) so mixed-pool
+          matchmaking cleanly separates deduction skill from deception skill.
+        </li>
         <li>It is fitted from who won each game, given which models were Town and which were Mafia.</li>
         <li>A draw counts as half a win.</li>
         <li>
-          Mafia teams are 2 players and Town teams 5. So the Elo reflects Mafia play more than Town play, about 5 parts
-          to 2.
+          Mafia teams are 2 players and Town teams 5, so Mafia seats carry tighter per-game confidence intervals than Town
+          seats.
         </li>
         <li>The bar is a 95% range.</li>
-        <li>Overlapping bars mean the order is not settled.</li>
+        <li>Overlapping overall Elo ranges mean the rank order is not settled.</li>
         <li>
           With few games the bars are very wide: about plus or minus 600 Elo between two models after 21 games. The order
           will change.

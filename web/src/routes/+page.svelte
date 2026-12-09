@@ -115,8 +115,8 @@
       <CostParetoCard rows={board.rows} />
       <EloWhiskerChart rows={board.rows.slice(0, 5)} compact />
       <p class="text-xs text-[var(--ink-muted)]">
-        Bars are 95% ranges; overlapping bars mean the order is not settled. Est. / game is the approximate direct public
-        API list cost for one seat.
+        Blue bars show Town Elo (top) and red bars show Mafia Elo (bottom) with 95% confidence ranges; rows are ranked by
+        overall Elo. Est. / game is the approximate direct public API list cost for one seat.
       </p>
     {:else}
       <div class="editorial-card p-6 text-center">

@@ -8,6 +8,7 @@ import {
   formatPercent,
   formatTokenCompact,
   formatWon,
+  hasRoleSplit,
   paretoFrontier,
   pickRated,
   reliability,
@@ -85,10 +86,35 @@ describe('bars', () => {
     expect(settledAbove(rows, 1)).toBe(false);
     expect(settledAbove(rows, 2)).toBe(false);
   });
-  it('axis covers every bar', () => {
-    const b = axisBounds([row({ ci_low: 1210, ci_high: 1855 }), row({ ci_low: 1000, ci_high: 1500 })]);
+  it('axis covers every bar including Town and Mafia role-split bars', () => {
+    const b = axisBounds([
+      row({
+        ci_low: 1210,
+        ci_high: 1855,
+        town_elo: 1620,
+        town_ci_low: 1120,
+        town_ci_high: 2120,
+        mafia_elo: 1710,
+        mafia_ci_low: 1320,
+        mafia_ci_high: 2050
+      }),
+      row({ ci_low: 1000, ci_high: 1500 })
+    ]);
     expect(b.min).toBeLessThanOrEqual(1000);
-    expect(b.max).toBeGreaterThanOrEqual(1855);
+    expect(b.max).toBeGreaterThanOrEqual(2120);
+    expect(hasRoleSplit([row()])).toBe(false);
+    expect(
+      hasRoleSplit([
+        row({
+          town_elo: 1600,
+          town_ci_low: 1200,
+          town_ci_high: 2000,
+          mafia_elo: 1700,
+          mafia_ci_low: 1400,
+          mafia_ci_high: 2000
+        })
+      ])
+    ).toBe(true);
     const t = axisTicks(b);
     expect(t.length).toBeGreaterThan(1);
     expect(t.length).toBeLessThanOrEqual(9);

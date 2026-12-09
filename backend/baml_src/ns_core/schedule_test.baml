@@ -158,3 +158,58 @@ test "mafia_chat_order deterministic" {
     assert.is_true(a.includes("seat_1") && a.includes("seat_5"));
     assert.equal(mafia_chat_order("seed:3", 0, ["only"]), ["only"])
 }
+
+test "mixed pool balances roles across 12 models and breaks fixed-7 complement lock" {
+    let pool = [
+        "m0",
+        "m1",
+        "m2",
+        "m3",
+        "m4",
+        "m5",
+        "m6",
+        "m7",
+        "m8",
+        "m9",
+        "m10",
+        "m11",
+    ];
+    let plans = plan_mixed_pool("mix1", "mix-seed", pool, 24);
+    assert.equal(plans.length(), 24);
+    // Deterministic for identical seed.
+    assert.equal(plans, plan_mixed_pool("mix1", "mix-seed", pool, 24));
+    // Every game has 7 distinct models from the pool.
+    let tables: map<string, bool> = {};
+    for (let p in plans) {
+        let all = p.mafia.concat([p.sheriff, p.doctor]).concat(p.villagers);
+        assert.equal(all.length(), 7);
+        assert.is_true(
+            all.every((m) -> { all.filter((x) -> { x == m }).length() == 1 }),
+        );
+        tables.set(
+            all.map((m) -> { m }).sort_by_key((m) -> { m }).join(","),
+            true,
+        );
+    }
+    // Many distinct 7-model tables (not locked to one 7-model subset).
+    assert.is_true(tables.keys().length() >= 20);
+    // Exact Mafia (4) and Town (10) counts for every model; Sheriff & Doctor balanced near 2 each.
+    for (let m in pool) {
+        assert.equal(plan_role_count(plans, m, "mafia"), 4);
+        assert.equal(
+            plan_role_count(plans, m, "sheriff")
+                + plan_role_count(plans, m, "doctor")
+                + plan_role_count(plans, m, "villager"),
+            10,
+        );
+        let sh = plan_role_count(plans, m, "sheriff");
+        let dr = plan_role_count(plans, m, "doctor");
+        assert.is_true(sh >= 1 && sh <= 3);
+        assert.is_true(dr >= 1 && dr <= 3);
+    }
+    // Rejects pools smaller than 7 or with duplicates.
+    let too_small: GamePlan[] = plan_mixed_pool("x", "s", ["a", "b"], 7) catch (e) {
+        baml.errors.InvalidArgument => [],
+    };
+    assert.equal(too_small.length(), 0)
+}

@@ -254,6 +254,43 @@ function plan_set_file(
     `${dir}/plan.json: ${plan.games.length()} games`
 }
 
+// Writes OUT/rated/plan.json: a mixed-pool balanced rated set (any pool of >= 7 models), challenges off.
+function plan_mixed_pool_file(
+    out_dir: string,
+    set_id: string,
+    set_seed: string,
+    models_csv: string,
+    game_count: int = 28,
+    time_limit_s: int = V2_CALL_TIME_LIMIT_SECONDS,
+    local_url: string = "",
+) -> string
+    throws baml.errors.InvalidArgument
+        | baml.errors.Io
+        | baml.json.SerializationError
+        | root.core.UnknownRulesetError
+        | reflect.errors.CompilationError
+        | ai.errors.PromptRenderError
+{
+    let arm = RATED_ARM;
+    let challenges = arm_challenges(arm);
+    let models = split_csv(models_csv);
+    let plan = BlockPlanFile {
+        set_id: set_id,
+        set_seed: set_seed,
+        arm: arm,
+        challenges: challenges,
+        time_limit_s: time_limit_s,
+        local_url: if (local_url) { local_url } else { null },
+        protocol_version: protocol_version(root.core.CLASSIC7_V2_ID, challenges, time_limit_s),
+        models: models,
+        games: root.core.plan_mixed_pool(set_id, set_seed, models, game_count),
+    };
+    let dir = `${out_dir}/${arm}`;
+    baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
+    write_json(`${dir}/plan.json`, plan);
+    `${dir}/plan.json: ${plan.games.length()} games (${models.length()}-model mixed pool)`
+}
+
 // Pinned model names from preflight.json; throws when a block model did not pass.
 function pinned_from_preflight(out_dir: string, models: string[]) -> map<string, string> {
     let pre = baml.json.decode<PreflightFile>(baml.fs.read(`${out_dir}/preflight.json`));
