@@ -110,7 +110,7 @@ function preflight_with(out_dir: string, slugs: string[], gw: Gateway) -> Prefli
                         content: PREFLIGHT_PROMPT,
                     },
                 ],
-                stream: false,
+                stream: use_sse_stream(slug),
                 temperature: 0.7,
                 top_p: 1.0,
                 max_tokens: V2_MAX_TOKENS,

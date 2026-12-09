@@ -169,6 +169,12 @@ function gateway_chat(gw: Gateway, body: ChatBody) -> GatewayAnswer throws unkno
     parse_gateway_body(reply.body)
 }
 
+// SSE streaming keeps HTTP headers flowing during long reasoning turns (avoiding upstream
+// 60s header timeouts) while parse_gateway_body reassembles text, model, and usage cleanly.
+function use_sse_stream(slug: string) -> bool throws never {
+    !slug.starts_with(LOCAL_PREFIX) && !slug.starts_with("muse/")
+}
+
 function gateway_caller(gw: Gateway) -> ModelCaller {
     (c: SeatCall) -> GatewayAnswer {
         gateway_chat(gw, ChatBody {
@@ -179,7 +185,7 @@ function gateway_caller(gw: Gateway) -> ModelCaller {
                     content: m.content,
                 }
             }),
-            stream: false,
+            stream: use_sse_stream(c.slug),
             temperature: c.temperature,
             top_p: c.top_p,
             max_tokens: V2_MAX_TOKENS,
