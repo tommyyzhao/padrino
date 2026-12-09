@@ -47,6 +47,11 @@ function canonical_model_slug(slug: string) -> string throws never {
         lower == "mistral/mistral-medium-latest" || lower == "mistral/mistral-medium-3.5"
     ) {
         "mistral/mistral-medium-3-5"
+    } else if (
+        lower == "mistral/deepseek-v4-1-flash-1017"
+            || lower == "clinepass/cline-pass/deepseek-v4.1-flash-1017"
+    ) {
+        "ocg/deepseek-v4.1-flash"
     } else {
         normalized
     };
@@ -141,7 +146,11 @@ function model_visual_meta(slug: string, duplicate_index: int = 0) -> ModelVisua
     } else if (lower.includes("deepseek")) {
         ModelVisualMeta {
             model_slug: slug,
-            display_label: "DeepSeek V4.1 Flash",
+            display_label: if (lower.includes("v4-pro") || lower.includes("v4.pro")) {
+                "DeepSeek V4 Pro"
+            } else {
+                "DeepSeek V4.1 Flash"
+            },
             lab: "deepseek",
             voice_id: "Alnilam",
             voice_style: "dry, precise, a bookkeeper who is not impressed",
@@ -233,7 +242,11 @@ function model_visual_meta(slug: string, duplicate_index: int = 0) -> ModelVisua
     } else if (lower.includes("qwen")) {
         ModelVisualMeta {
             model_slug: slug,
-            display_label: "Qwen 3.8 27B",
+            display_label: if (lower.includes("max")) {
+                "Qwen 3.8 Max"
+            } else {
+                "Qwen 3.8 27B"
+            },
             lab: "qwen",
             voice_id: "Achird",
             voice_style: "friendly, earnest, observant",
@@ -286,11 +299,29 @@ function model_list_pricing(slug: string) -> ModelPricing? throws never {
     let lower = slug.to_lower_case();
     if (lower.starts_with("local/")) {
         null
+    } else if (lower.includes("deepseek") && lower.includes("pro")) {
+        // DeepSeek V4 Pro standard API ($0.66 / $1.98).
+        ModelPricing {
+            input_per_million: 0.66,
+            output_per_million: 1.98,
+        }
     } else if (lower.includes("deepseek") && lower.includes("flash")) {
         // DeepSeek V4.1 Flash off-peak list price ($0.15 / $0.60; peak is 2x).
         ModelPricing {
             input_per_million: 0.15,
             output_per_million: 0.60,
+        }
+    } else if (lower.includes("kimi-k3.1-pro")) {
+        // Moonshot Kimi K3.1 Pro standard API ($2.00 / $10.00).
+        ModelPricing {
+            input_per_million: 2.00,
+            output_per_million: 10.00,
+        }
+    } else if (lower.includes("qwen") && lower.includes("max")) {
+        // Alibaba Qwen 3.8 Max standard API ($2.00 / $6.00).
+        ModelPricing {
+            input_per_million: 2.00,
+            output_per_million: 6.00,
         }
     } else if (lower.includes("muse-wonder")) {
         // Meta Muse Wonder 1.0 standard API ($4.00 / $20.00).

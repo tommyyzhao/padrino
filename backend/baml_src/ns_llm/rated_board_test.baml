@@ -169,6 +169,22 @@ testset "RatedBoard" {
             canonical_model_slug("mistral/mistral-medium-3-5"),
             "mistral/mistral-medium-3-5",
         );
+        assert.equal(
+            canonical_model_slug("mistral/deepseek-v4-1-flash-1017(low)"),
+            "ocg/deepseek-v4.1-flash(low)",
+        );
+        assert.equal(
+            model_visual_meta("clinepass/cline-pass/deepseek-v4-pro(low)").display_label,
+            "DeepSeek V4 Pro (low)",
+        );
+        assert.equal(
+            model_visual_meta("clinepass/cline-pass/qwen3.8-max(low)").display_label,
+            "Qwen 3.8 Max (low)",
+        );
+        assert.equal(
+            model_list_pricing("clinepass/cline-pass/kimi-k3.1-pro(low)")?.output_per_million,
+            10.00,
+        );
         let wonder = model_visual_meta("muse/muse-wonder-1.0-contributor(low)");
         assert.equal([wonder.display_label, wonder.lab], [
             "Muse Wonder 1.0 (low)",
