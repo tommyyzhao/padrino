@@ -55,7 +55,15 @@ function canonical_model_slug(slug: string) -> string throws never {
     } else {
         normalized
     };
-    `${aliased}${suffix}`
+    let final_suffix = if (
+        lower == "clinepass/cline-pass/deepseek-v4-pro" && suffix.to_lower_case() == "(low)"
+    ) {
+        // Upstream DeepSeek V4 Pro runs at THINK:high regardless of (low) request suffix.
+        "(high)"
+    } else {
+        suffix
+    };
+    `${aliased}${final_suffix}`
 }
 
 function model_visual_meta(slug: string, duplicate_index: int = 0) -> ModelVisualMeta throws never {
